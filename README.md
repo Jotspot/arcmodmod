@@ -10,9 +10,6 @@ Mostly it brings Arc Max back. The buttons are Arc’s own, still sitting in the
 curl -fsSL https://github.com/Jotspot/arcmodmod/releases/latest/download/install.sh | bash
 ```
 
-> [!NOTE]
-> v1.0.0 isn’t out yet, so that line gives you a 404 today.
-
 You need a Mac with Apple Silicon. The app goes in next to Arc and leaves your Arc alone. If you already have ArcMod, it takes ArcMod’s place and keeps your data. It’s a big download the first time (about 360 MB), so there’s a spinner to keep you company:
 
 ```
