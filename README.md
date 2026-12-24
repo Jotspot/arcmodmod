@@ -16,6 +16,14 @@ You need a Mac with Apple Silicon. The app goes in next to Arc and leaves your A
 ⠹ Reticulating tabs… (signing it for this Mac)
 ```
 
+## Bring your Arc with you
+
+The first time it opens, you get Arc’s opening animation and then a few setup pages. If you have Arc on this Mac, one of them has a button called **Import Everything from Arc**. It copies your spaces, folders, favorites, tabs, logins, extensions, history and settings. Both browsers have to close while it copies, and your Arc isn’t changed.
+
+Skipped it? It’s also in the menu bar, under ArcMod → Import from Arc…
+
+If you’ve been using ArcMod for a while, know that this swaps ArcMod’s logins and history for Arc’s. What you had is saved in a folder first.
+
 ## Who invented cheese?
 
 <img src="art/shots/cheese.webp" width="100%" alt="Typing “who invented cheese” in the Command Bar, pressing Tab for Browse for Me, and getting a page titled “Nobody Invented Cheese: It Predates History”.">
