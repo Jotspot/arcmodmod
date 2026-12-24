@@ -98,7 +98,13 @@ if (release !== undefined && repo !== undefined) {
   rmSync(join(app, "Contents/Resources/arcmod-install.sh"), { force: true });
   // Its own Update button's script instead: it runs the new release's installer (tools/build-addon.ts).
   writeFileSync(join(app, "Contents/Resources/arcmod-addon-install.sh"), readFileSync(join(root, "site/addon-update.sh"), "utf8").replaceAll("__REPO__", repo));
-} else run(["plutil", "-insert", "ArcModLocalTweaks", "-bool", "YES", info]);
+} else {
+  // Built for this Mac: which Arc Mod Mod its source is (resources/arcmodmod.json), so its releases are checked too.
+  const ours = JSON.parse(readFileSync(join(root, "resources/arcmodmod.json"), "utf8")) as { readonly version: string; readonly repository: string };
+  run(["plutil", "-insert", "ArcModAddonVersion", "-string", ours.version, info]);
+  run(["plutil", "-insert", "ArcModAddonRepository", "-string", ours.repository, info]);
+  run(["plutil", "-insert", "ArcModLocalTweaks", "-bool", "YES", info]);
+}
 
 // Older builds came with an icon of ArcMod's own. Arc's is still in the app. The icon chosen in Settings → Icon is on the app's
 // folder, which signing doesn't allow, so it's taken off here and ArcMod puts it back when it opens (it looks for this file).

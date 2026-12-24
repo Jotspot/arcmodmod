@@ -26,12 +26,45 @@ work=""
 mounted=""
 lock=""
 reported=""
+failed=""    # fail has said why.
 closed=""   # ArcMod has quit for the update, so a failure from here on reopens it.
 new=""
 app=""
 stage="The download didn't finish. Check your connection and try again."
 
-say() { printf '%s\n' "$*"; }
+spinner=""
+# spin <what's happening>: in a Terminal, says so with a spinner, because copying and signing take a while. hush stops it.
+spin() {
+  hush
+  [ -t 2 ] || return 0
+  (
+    trap - EXIT
+    trap 'exit 0' TERM
+    frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+    words=(Recombobulating "Reticulating tabs" "Buttering the sidebar" "Modding the mod" "Aging the cheese" "Consulting the cheese"
+      "Untangling cookies" "Fluffing the gradients" "Polishing pixels" "Waking the robots" "Folding the folders" "Herding favicons")
+    tick=0
+    word=0
+    while kill -0 $$ 2>/dev/null; do
+      # A new word every two seconds or so, never the same one twice in a row.
+      if [ $((tick % 20)) = 0 ]; then
+        [ "$tick" = 0 ] && [ "$1" = "opening the tweaks" ] || word=$(((word + 1 + RANDOM % (${#words[@]} - 1)) % ${#words[@]}))
+      fi
+      printf '\r\033[K%s %s… (%s)' "${frames[$((tick % 10))]}" "${words[$word]}" "$1" >&2
+      tick=$((tick + 1))
+      sleep 0.1
+    done
+  ) &
+  spinner=$!
+}
+hush() {
+  [ -n "$spinner" ] || return 0
+  kill "$spinner" 2>/dev/null || true
+  wait "$spinner" 2>/dev/null || true
+  spinner=""
+  printf '\r\033[K' >&2
+}
+say() { hush; printf '%s\n' "$*"; }
 launch() { [ -n "${ARCMOD_NO_OPEN:-}" ] || open "$app"; }
 report() {
   [ -n "$updating" ] && [ -z "$reported" ] || return 0
@@ -46,16 +79,16 @@ EOF
   fi
   if [ -n "$closed" ] && [ -d "$app" ]; then launch || true; fi
 }
-fail() { say "$*"; report "$*"; exit 1; }
+fail() { failed=1; say "$*"; report "$*"; exit 1; }
 cleanup() {
   local status=$?
+  hush
   [ -n "$mounted" ] && hdiutil detach -quiet "$mounted" 2>/dev/null || true
   [ -n "$new" ] && rm -rf "$new"
   [ -n "$work" ] && rm -rf "$work"
   [ -n "$lock" ] && rmdir "$lock" 2>/dev/null || true
   if [ "$status" -ne 0 ]; then
-    [ -n "$reported" ] || [ -n "$updating" ] || say "Nothing was installed. $stage"
-    report "$stage"
+    [ -n "$failed" ] || { say "$stage"; report "$stage"; }
   fi
   return 0
 }
@@ -89,12 +122,15 @@ use_installed() {
 download_base() {
   say "Downloading ArcMod $BASE…"
   curl -fL --progress-bar -o "$work/ArcMod.dmg" "$base_url"
+  spin "checking the download"
   [ "$(sha "$work/ArcMod.dmg")" = "$BASE_SHA" ] || fail "ArcMod's download doesn't match its checksum, so nothing was installed."
   stage="ArcMod's disk image couldn't be opened, so nothing was installed."
+  spin "opening ArcMod's disk image"
   mounted="$work/volume"
   hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mounted" "$work/ArcMod.dmg"
   [ -d "$mounted/ArcMod.app" ] || fail "The disk image has no ArcMod.app, so nothing was installed."
   stage="Copying ArcMod failed, so nothing was changed. Is the disk full?"
+  spin "copying ArcMod"
   ditto --noqtn "$mounted/ArcMod.app" "$new"
   strip "$new"
   [ "$(code_sha "$new/Contents/MacOS/Arc")" = "$CODE_SHA" ] || fail "This ArcMod isn't the one the tweaks were made for, so nothing was installed."
@@ -103,6 +139,7 @@ download_base() {
 add_tweaks() {
   local addon="$work/addon" exe="$new/Contents/MacOS/Arc" info="$new/Contents/Info.plist" kept="$new/Contents/Resources/arcmod-addon" path key type value
   stage="Adding the tweaks failed, so nothing was changed."
+  spin "adding the tweaks"
   put "$addon/ranges" "$addon/patched" "$exe"
   [ "$(code_sha "$exe")" = "$PATCHED_SHA" ] || fail "$stage"
   while IFS= read -r path; do rm -rf "${new:?}/$path"; done < "$addon/removed"
@@ -115,7 +152,9 @@ add_tweaks() {
   mkdir -p "$kept"
   cp "$addon/ranges" "$addon/original" "$kept/"
   # Signed here, for this Mac only: no certificate, and nothing to approve in Privacy & Security.
+  spin "signing it for this Mac"
   codesign --force --sign - --timestamp=none "$new" 2>/dev/null
+  spin "one last check"
   codesign --verify --deep --strict "$new" 2>/dev/null || fail "The finished app's signature didn't check out, so nothing was installed."
 }
 
@@ -168,10 +207,12 @@ main() {
 
   say "Downloading the tweaks (__RELEASE__)…"
   curl -fL --progress-bar -o "$work/addon.tar.xz" "$addon_url"
+  spin "opening the tweaks"
   [ "$(sha "$work/addon.tar.xz")" = "$ADDON_SHA" ] || fail "The tweaks' download doesn't match its checksum, so nothing was installed."
   mkdir "$work/addon"
   tar -xJf "$work/addon.tar.xz" -C "$work/addon"
 
+  [ ! -d "$app" ] || spin "checking the ArcMod you have"
   if use_installed; then say "Using the ArcMod $BASE that's already here."
   else rm -rf "$new"; download_base; fi
   add_tweaks
@@ -188,7 +229,7 @@ main() {
   fi
   swap
   if [ -z "$updating" ]; then
-    say "ArcMod is in $(dirname "$app"). Opening it…"
+    say "Recombobulated. ArcMod is in $(dirname "$app"), and it's opening now."
     say "macOS will ask to let ArcMod use \"Arc Safe Storage\": choose Always Allow."
   fi
   launch

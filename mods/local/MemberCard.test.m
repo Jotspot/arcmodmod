@@ -6,6 +6,7 @@
 static const struct mach_header *ArcModMemberCardImage(void) { return NULL; }
 #define ARCMOD_MEMBER_CARD_TEST 1
 #import "MemberCard.m"
+#import "ReleaseSource.m"
 
 @interface TestGeneralPreferencePaneView : NSView
 @property (nonatomic) NSUInteger layoutCount;
@@ -48,7 +49,8 @@ int main(void) {
 		]];
 		[tabs layoutSubtreeIfNeeded];
 
-		ArcModMemberRows rows = { .updatesOn = YES, .updatesAllowed = YES, .importAllowed = YES, .version = @"v0.2.4" };
+		NSArray<ArcModReleaseSource *> *sources = [ArcModReleaseSource sourcesWithInfo:@{@"ArcModVersion": @"v0.2.4"}]; // rows doesn't keep it
+		ArcModMemberRows rows = { .updatesOn = YES, .updatesAllowed = YES, .importAllowed = YES, .sources = sources };
 		NSView *pane = ArcModBuildMemberPane(rows, nil, nil);
 		assert(ArcModOpenMemberPage(tabs, pane));
 		[tabs layoutSubtreeIfNeeded];

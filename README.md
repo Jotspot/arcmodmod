@@ -1,132 +1,88 @@
-<p align="center">
-  <img src="art/hero.webp" alt="Arc Mod Mod: a mod, of a mod, of a browser. For people who loved a browser so much they couldn’t leave it alone." width="100%">
-</p>
+<p align="center"><img src="art/hero.webp" width="100%" alt="Arc Mod Mod. We modded the mod of the browser we wouldn’t give up. Below it, Arc’s window with Wikipedia’s page on cheese."></p>
 
-<br>
+Arc stopped getting new features. Then [ArcMod](https://github.com/CryogenicPlanet/arc) came along and got it running without an account, on an engine that still gets security fixes. We liked that so much that we started fiddling with it, and this is where the fiddling ended up.
 
-<h3 align="center">Dear internet,</h3>
+Mostly it brings Arc Max back. The buttons are Arc’s own, still sitting in the app. The answers now come from the Claude Code, Codex or Antigravity already on your Mac.
 
-<p align="center">
-Once upon a time there was a browser with a sidebar, and it had <i>feelings</i>.<br>
-Then somebody lovely made a mod of it, so it could live on your Mac, no account required.<br>
-Then we made a mod of <i>that</i>.
-</p>
-
-<p align="center">
-We could have stopped. We’d like that noted.
-</p>
-
-<br>
-
-<h2 align="center">Meet your <i>new old browser</i></h2>
+## Install
 
 ```bash
 curl -fsSL https://github.com/Jotspot/arcmodmod/releases/latest/download/install.sh | bash
 ```
 
-<p align="center">
-One line. No dragging, no “app is damaged,” no forms.<br>
-<sub>For Macs with Apple Silicon. It sits <i>next to</i> your Arc and never touches it.</sub>
-</p>
-
 > [!NOTE]
-> **We’re still tying the ribbon.** v1.0.0 isn’t out yet, so for now that line will tell you, politely, that there’s nothing there.
+> v1.0.0 isn’t out yet, so that line gives you a 404 today.
 
-<br>
+You need a Mac with Apple Silicon. The app goes in next to Arc and leaves your Arc alone. If you already have ArcMod, it takes ArcMod’s place and keeps your data. It’s a big download the first time (about 360 MB), so there’s a spinner to keep you company:
 
-<table>
-<tr>
-<td width="50%" valign="top">
-<img src="art/tidy.webp" alt="Forty tabs. Now three.">
-<h3>Tidy, by your own robot</h3>
-Tidy Tabs, tidier titles, Ask on Page, Instant Links and Browse for Me are back. They run on the Claude Code, Codex or Antigravity <i>you</i> already have. All off until you say so.
-</td>
-<td width="50%" valign="top">
-<img src="art/peek.webp" alt="Know before you go.">
-<h3>Five seconds, saved</h3>
-Hold Shift over a link and get the gist before you commit. Tabs are a relationship. Take it slow.
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<img src="art/media.webp" alt="Movie night is back on.">
-<h3>Popcorn-ready</h3>
-Netflix and Spotify play in a tab, through Safari’s engine. Any other site can swap engines too, from the View menu.
-</td>
-<td width="50%" valign="top">
-<img src="art/you.webp" alt="No account. Just you.">
-<h3>A card with your name on it</h3>
-The welcome, the music, the member card. All here, all on your Mac. Shuffle it until it feels like you.
-</td>
-</tr>
-</table>
+```
+⠹ Reticulating tabs… (signing it for this Mac)
+```
 
-<br>
+## Who invented cheese?
 
-<h2 align="center">The <i>little</i> things</h2>
+<img src="art/shots/cheese.webp" width="100%" alt="Typing “who invented cheese” in the Command Bar, pressing Tab for Browse for Me, and getting a page titled “Nobody Invented Cheese: It Predates History”.">
 
-<p align="center">(They were never little.)</p>
+This is Browse for Me. Type a question, press Tab, and it reads the top results and writes you a page about them. Arc shipped it on iPhone. The Mac app had an unfinished one buried inside, so we dug it up and finished it. It’s a beta, and it did read six pages about cheese for this picture.
 
-- **Your picture, as the icon.** Your dog belongs in the Dock.
-- **Extension icons at their proper size.** You may not notice. We noticed.
-- **Calendar previews in the right colors,** with your next meeting one hover away.
-- **Claude and Gemini in the Command Bar.** Type, Tab, ask.
-- **Moving in is easy.** Bring your things from Arc, Dia, Zen, Helium and friends.
+## Ask the page
 
-<br>
+<img src="art/shots/ask.webp" width="100%" alt="Ask on Page answering “where did cheese originate” on Wikipedia, with the sentence it used quoted below the answer.">
 
-<h2 align="center">Questions, <i>asked gently</i></h2>
+Press Command-F and ask. The answer comes with the sentence it’s based on, and Find on Page takes you there. We check each quote against the page before you see it.
 
-<details>
-<summary><b>Is this made by The Browser Company?</b></summary>
-<br>
-No! We’re fans with a compiler. Arc Mod Mod isn’t affiliated with or endorsed by The Browser Company of New York. Arc and its name are theirs.
-</details>
+## Peek first
 
-<details>
-<summary><b>So what exactly am I installing?</b></summary>
-<br>
-<a href="https://github.com/CryogenicPlanet/arc">ArcMod</a>, straight from its own release, plus our changes on top. The installer checks both downloads against known checksums, and checks the finished app before it replaces anything. The app you had goes to the Trash, not into the void. <a href="site/install-addon.sh">Read the whole script</a>; it’s friendly.
-</details>
+<img align="right" src="art/shots/preview.webp" width="300" alt="A preview over a search result for cheese, with a picture and a short summary.">
 
-<details>
-<summary><b>Why is my Mac asking about “Arc Safe Storage”?</b></summary>
-<br>
-That’s the key to your cookies and passwords. Choose <b>Always Allow</b>. It asks again after each update, because we don’t have a fancy Apple certificate, and your Mac is right to be careful.
-</details>
+Hold Shift over a link and you get a picture and a few lines about what’s behind it.
 
-<details>
-<summary><b>How do updates work?</b></summary>
-<br>
-A little <b>Update to…</b> appears in the ArcMod menu. Click it, keep browsing while it downloads, and your windows and tabs come back on the other side. Security fixes for the engine come from ArcMod’s releases, and reach you once we’ve tested them and put out our own.
-</details>
+Google Calendar has a preview too. Hover over it in your sidebar to see what’s next, in your calendars’ own colors.
 
-<details>
-<summary><b>Where does my data go?</b></summary>
-<br>
-There’s no account, and we don’t run a server to send it to. If you turn on the AI features, the pages and tabs they work on go to the agent you picked, under your own account with it.
-</details>
+Neither one opens a tab, which is good news if you’re the sort of person who has ninety.
 
-<details>
-<summary><b>I’d like to look under the hood.</b></summary>
-<br>
-Please do. The tweaks are in <a href="mods/local"><code>mods/local</code></a>, the patches in <a href="tools/patch-local-mode.ts"><code>tools/patch-local-mode.ts</code></a>, and how a release is made in <a href="notes/releasing-tweaks.md"><code>notes/releasing-tweaks.md</code></a>.
-</details>
+<br clear="right">
 
-<br>
+## The whole Max page
 
-<h2 align="center">With <i>love</i> to</h2>
+It’s in Settings, where it always was. Everything that asks an agent starts switched off. You choose which agent goes first, and if it can’t answer, the next one gets a go.
 
-<p align="center">
-<a href="https://github.com/CryogenicPlanet/arc">ArcMod</a> and everyone who works on it, for doing the truly hard part.<br>
-<a href="https://github.com/crabrowser/cra">Cra</a>, for showing the way to movie night.<br>
-And the people who made Arc. You made software people write letters about.
-</p>
+<p align="center"><img src="art/shots/max.webp" width="620" alt="The Max settings page from top to bottom: Tidy Tabs, Instant Links, Ask on Page, 5-Second Previews, Tidy Tab Titles, Tidy Downloads, ChatGPT, Claude and Gemini in the Command Bar, Browse for Me, and the order of the agents."></p>
 
-<br>
+## You still get a card
 
-<p align="center">
-  <img src="art/end.webp" alt="See you on the internet." width="100%">
-</p>
+<img align="left" src="art/shots/card.webp" width="250" alt="A red and cream member card made out to Arc Mod Mod, Ancient Spy.">
 
-<p align="center"><sub>Made with care, and far too many tabs. <a href="LICENSE">MIT</a> for our part, <a href="NOTICE.md">not for Arc</a>. A fan project, not affiliated with The Browser Company of New York.</sub></p>
+The welcome is back, music included, and so is the member card. Put any name you like on it. Roll the dice for a new design.
+
+Ours says Ancient Spy. We don’t know why either.
+
+<br clear="left">
+
+## And some smaller stuff
+
+<img src="art/shots/settings.webp" width="100%" alt="The ArcMod tab in Settings, with a purple banner covered in tools and switches for the sidebar badge, the menu, the app icon and the app’s name.">
+
+Extension icons were being drawn a bit too small, so we fixed that. The site settings menu now scrolls when it’s taller than your screen. You can use any picture as the app icon, and import from Dia, Zen, Helium and Yab as well as the usual browsers. Netflix and Spotify play through Safari’s engine, which was ArcMod’s work; we added a menu item that moves any other site over too.
+
+## Things you might ask
+
+**Is this from The Browser Company?** No. It’s a fan project with no connection to them. Arc, its name and its design are theirs.
+
+**What does that install line do?** It downloads ArcMod from ArcMod’s own release, adds our changes, checks everything against known checksums and signs the result on your Mac. Your old copy goes to the Trash. [The script is here](site/install-addon.sh) if you’d like to read it before running it, which is a good habit.
+
+**Why does my Mac ask about “Arc Safe Storage”?** That’s the Keychain item that unlocks your cookies and saved logins. Choose Always Allow. You’ll be asked again after every update, because we don’t have a paid Apple certificate.
+
+**How do I update it?** ArcMod and Arc Mod Mod are both checked once a day. When we have a new version, Settings and the ArcMod menu offer it. When ArcMod has one, you’ll see that too, but it reaches you through us after we’ve tried our changes on it. That includes security fixes, so there can be a delay.
+
+**Who sees my pages?** We don’t run a server. With an AI feature on, the page or tabs it works on go to the agent you picked, through your own account.
+
+**Can I poke around in it?** Yes. Most of it is in [`mods/local`](mods/local), and [this page](notes/releasing-tweaks.md) explains how releases are made.
+
+## Thanks
+
+To [ArcMod](https://github.com/CryogenicPlanet/arc), which did the hard part, and to [Cra](https://github.com/crabrowser/cra), which worked out how to play protected video. To everyone who made Arc: we miss you, and we’re sorry about your banner.
+
+<p align="center"><img src="art/end.webp" width="100%" alt="Thanks for reading. Have some cheese."></p>
+
+<sub>Our code is [MIT](LICENSE). [Arc isn’t ours to license](NOTICE.md).</sub>

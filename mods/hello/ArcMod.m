@@ -200,11 +200,21 @@ static BOOL ArcModAutomaticUpdateChecks(void) {
 
 static void ArcModInstallWindowBadges(void);
 static void ArcModRemoveWindowBadges(void);
-static void ArcModCheckForUpdates(BOOL userInitiated);
-static void ArcModInstallUpdate(void);
+static void ArcModUpdate(ArcModReleaseSource *source);
+static void ArcModInstallUpdate(ArcModReleaseSource *source);
+static void ArcModCheckForUpdates(ArcModReleaseSource *asked);
 static void ArcModImportFromArc(void);
 static void ArcModImportOfferDone(void);
-static NSString *gAvailableUpdate;
+
+// What this copy is made of: Arc Mod Mod, if it has our tweaks, and ArcMod. Main thread only.
+static NSArray<ArcModReleaseSource *> *ArcModUpdateSources(void) {
+	static NSArray<ArcModReleaseSource *> *sources;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ sources = [ArcModReleaseSource sourcesWithInfo:NSBundle.mainBundle.infoDictionary]; });
+	return sources;
+}
+static ArcModReleaseSource *ArcModBaseSource(void) { return ArcModUpdateSources().lastObject; }
+static ArcModReleaseSource *ArcModTweaksSource(void) { return ArcModUpdateSources().count > 1 ? ArcModUpdateSources().firstObject : nil; }
 static void ArcModRefreshAppIcon(BOOL rewriteBundle);
 
 // The everyday ArcMod (not a test or agent build): it alone can be renamed (tools/build-mod.ts re-applies the
@@ -355,10 +365,8 @@ static void ArcModRefreshSettingsPane(void);
 	ArcModSwapEngine(NSApp.mainWindow);
 }
 
-- (void)update:(id)sender {
-	if (gAvailableUpdate) ArcModInstallUpdate();
-	else ArcModCheckForUpdates(YES);
-}
+- (void)update:(id)sender { ArcModUpdate(ArcModBaseSource()); }
+- (void)updateTweaks:(id)sender { ArcModUpdate(ArcModTweaksSource()); }
 
 - (void)toggleAutomaticUpdateChecks:(id)sender {
 	ArcModSetAutomaticUpdateChecks(!ArcModAutomaticUpdateChecks());
@@ -390,7 +398,11 @@ static void ArcModRefreshSettingsPane(void);
 		return engine != ArcModEngineNone;
 	}
 	if (item.action == @selector(update:)) {
-		item.title = gAvailableUpdate ? [NSString stringWithFormat:@"Update to %@…", gAvailableUpdate] : @"Check for Updates…";
+		item.title = ArcModBaseSource().action;
+		return ArcModChecksForUpdates();
+	}
+	if (item.action == @selector(updateTweaks:)) {
+		item.title = ArcModTweaksSource().action;
 		return ArcModChecksForUpdates();
 	}
 	if (item.action == @selector(toggleAutomaticUpdateChecks:)) {
@@ -594,7 +606,8 @@ static void ArcModInstallMenu(void) {
 	add(@"Show MOD Badge on App Icon", @selector(toggleIconBadge:));
 	add(@"Rename App…", @selector(renameApp:));
 	[sub addItem:NSMenuItem.separatorItem];
-	add(@"Check for Updates…", @selector(update:));
+	if (ArcModTweaksSource()) add(ArcModTweaksSource().action, @selector(updateTweaks:));
+	add(ArcModBaseSource().action, @selector(update:));
 	add(@"Check for Updates Automatically", @selector(toggleAutomaticUpdateChecks:));
 	root.submenu = sub;
 	[main addItem:root];
@@ -871,34 +884,6 @@ static void ArcModRefreshAppIcon(BOOL rewriteBundle) {
 
 #pragma mark - Updates
 
-// Releases are GitHub tags vX.Y.Z (master; this dylib only ships on master). ArcModVersion is the build's
-// `git describe`, such as v0.1.0, v0.1.0-3-g1a2b3c4 or v0.1.0-dirty; an untagged build counts as 0.0.0.
-static NSURL *gAvailableUpdateURL;
-
-static ArcModReleaseSource *ArcModUpdateSource(void) {
-	static ArcModReleaseSource *source;
-	static dispatch_once_t once;
-	dispatch_once(&once, ^{ source = [ArcModReleaseSource sourceWithInfo:NSBundle.mainBundle.infoDictionary]; });
-	return source;
-}
-
-static NSArray<NSNumber *> *ArcModReleaseVersion(NSString *version, BOOL exact) {
-	NSString *pattern = exact ? @"^v(\\d+)\\.(\\d+)\\.(\\d+)$" : @"^v(\\d+)\\.(\\d+)\\.(\\d+)(?:-\\d+-g[0-9a-f]+)?(?:-dirty)?$";
-	NSRegularExpression *expression = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:NULL];
-	NSTextCheckingResult *match = [version isKindOfClass:NSString.class] ? [expression firstMatchInString:version options:0 range:NSMakeRange(0, version.length)] : nil;
-	if (!match) return exact ? nil : @[@0, @0, @0];
-	return @[@([version substringWithRange:[match rangeAtIndex:1]].integerValue), @([version substringWithRange:[match rangeAtIndex:2]].integerValue),
-		@([version substringWithRange:[match rangeAtIndex:3]].integerValue)];
-}
-
-static NSComparisonResult ArcModCompareVersions(NSArray<NSNumber *> *a, NSArray<NSNumber *> *b) {
-	for (NSUInteger i = 0; i < 3; i++) {
-		NSComparisonResult order = [a[i] compare:b[i]];
-		if (order != NSOrderedSame) return order;
-	}
-	return NSOrderedSame;
-}
-
 static void ArcModAlert(NSString *message, NSString *information) {
 	NSAlert *alert = [NSAlert new];
 	alert.messageText = message;
@@ -906,38 +891,44 @@ static void ArcModAlert(NSString *message, NSString *information) {
 	[alert runModal];
 }
 
-static void ArcModCheckForUpdates(BOOL userInitiated) {
+// Checks everything this copy is made of. `asked` is the one whose button or menu item was clicked, or nil for the daily check.
+static void ArcModCheckForUpdates(ArcModReleaseSource *asked) {
 	if (!ArcModChecksForUpdates()) return;
-	NSString *installed = ArcModUpdateSource().version;
-	NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:ArcModUpdateSource().releasesAPI];
-	[request setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
-	[[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-		id releases = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
-		BOOL ok = !error && [(NSHTTPURLResponse *)response statusCode] == 200 && [releases isKindOfClass:NSArray.class];
-		NSString *best;
-		NSURL *bestURL;
-		NSArray<NSNumber *> *bestVersion;
-		for (NSDictionary *release in ok ? releases : @[]) {
-			if (![release isKindOfClass:NSDictionary.class] || [release[@"draft"] boolValue] || [release[@"prerelease"] boolValue]) continue;
-			NSArray<NSNumber *> *version = ArcModReleaseVersion(release[@"tag_name"], YES);
-			if (!version || (bestVersion && ArcModCompareVersions(version, bestVersion) != NSOrderedDescending)) continue;
-			best = release[@"tag_name"];
-			bestVersion = version;
-			bestURL = [release[@"html_url"] isKindOfClass:NSString.class] ? [NSURL URLWithString:release[@"html_url"]] : nil;
-		}
-		dispatch_async(dispatch_get_main_queue(), ^{
-			if (ok) [NSUserDefaults.standardUserDefaults setObject:NSDate.date forKey:ArcModLastUpdateCheckKey];
-			BOOL newer = bestVersion && ArcModCompareVersions(bestVersion, ArcModReleaseVersion(installed, NO)) == NSOrderedDescending;
-			gAvailableUpdate = newer ? best : nil;
-			gAvailableUpdateURL = newer ? bestURL : nil;
-			ArcModLog(@"update check: %@", !ok ? error.localizedDescription ?: @"failed" : newer ? [NSString stringWithFormat:@"%@ available", best] : @"up to date");
-			ArcModRefreshSettingsPane();
-			if (!userInitiated) return;
-			if (!ok) ArcModAlert(@"Couldn't check for updates", error.localizedDescription ?: @"GitHub didn't return the release list.");
-			else if (newer) ArcModInstallUpdate();
-			else ArcModAlert(@"ArcMod is up to date", [NSString stringWithFormat:@"You have %@.", ArcModUpdateSource().shownVersion ?: @"an unreleased build"]);
-		});
-	}] resume];
+	dispatch_group_t group = dispatch_group_create();
+	__block BOOL allRead = YES;
+	__block NSString *problem = nil;
+	for (ArcModReleaseSource *source in ArcModUpdateSources()) {
+		NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:source.releasesAPI];
+		[request setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
+		dispatch_group_enter(group);
+		[[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+			BOOL answered = !error && data && [(NSHTTPURLResponse *)response statusCode] == 200;
+			id releases = answered ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+			dispatch_async(dispatch_get_main_queue(), ^{
+				BOOL read = [source readReleases:releases];
+				if (!read) {
+					allRead = NO;
+					if (source == asked) problem = error.localizedDescription ?: @"GitHub didn't return the release list.";
+				}
+				ArcModLog(@"update check, %@: %@", source.name, !read ? error.localizedDescription ?: @"failed" : source.available ? [source.available stringByAppendingString:@" available"] : @"up to date");
+				dispatch_group_leave(group);
+			});
+		}] resume];
+	}
+	dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+		if (allRead) [NSUserDefaults.standardUserDefaults setObject:NSDate.date forKey:ArcModLastUpdateCheckKey];
+		ArcModRefreshSettingsPane();
+		if (!asked) return;
+		if (problem) ArcModAlert([NSString stringWithFormat:@"Couldn't check for %@ updates", asked.name], problem);
+		else if (asked.available) ArcModInstallUpdate(asked);
+		else ArcModAlert([NSString stringWithFormat:@"%@ is up to date", asked.name], [NSString stringWithFormat:@"You have %@.", asked.version ?: @"an unreleased build"]);
+	});
+}
+
+static void ArcModUpdate(ArcModReleaseSource *source) {
+	if (!source) return;
+	if (source.available) ArcModInstallUpdate(source);
+	else ArcModCheckForUpdates(source);
 }
 
 static NSString *ArcModShellQuoted(NSString *value) {
@@ -1013,23 +1004,33 @@ static void ArcModWaitForUpdateDownload(NSString *log) {
 	}];
 }
 
-static void ArcModInstallUpdate(void) {
-	NSString *version = gAvailableUpdate;
-	NSURL *updateURL = gAvailableUpdateURL;
+static void ArcModInstallUpdate(ArcModReleaseSource *source) {
+	NSString *version = source.available;
+	NSURL *updateURL = source.availablePage;
 	if (!version) return;
-	ArcModReleaseSource *source = ArcModUpdateSource();
-	NSString *repository = source.addon ? nil : ArcModRepositoryPath();
+	if (source.way != ArcModUpdateInstalls) {
+		NSAlert *news = [NSAlert new];
+		news.messageText = [NSString stringWithFormat:@"%@ %@ is out", source.name, version];
+		news.informativeText = source.way == ArcModUpdateWaits
+			? [NSString stringWithFormat:@"You have %@. It comes with an Arc Mod Mod release, once the tweaks have been tested with it.", source.version ?: @"an older one"]
+			: @"This copy was built on this Mac, so it isn't updated by itself. The release page has the new version.";
+		[news addButtonWithTitle:@"OK"];
+		[news addButtonWithTitle:@"Release Notes"];
+		if ([news runModal] == NSAlertSecondButtonReturn) [NSWorkspace.sharedWorkspace openURL:updateURL ?: source.latestPage];
+		return;
+	}
+	NSString *repository = source == ArcModBaseSource() ? ArcModRepositoryPath() : nil;
 	if (!repository) {
 		// The installer in the app downloads the release and checks its SHA-256 while ArcMod stays open, then waits for
 		// ArcMod to quit, swaps the app (the old one goes to the Trash) and opens the new one. Windows and tabs come back.
 		if (gUpdating) return;
 		NSString *installer = [NSBundle.mainBundle pathForResource:source.installerName ofType:@"sh"];
 		NSAlert *alert = [NSAlert new];
-		alert.messageText = [NSString stringWithFormat:@"Update ArcMod to %@?", version];
+		alert.messageText = [NSString stringWithFormat:@"Update %@ to %@?", source.name, version];
 		alert.informativeText = installer
 			? @"ArcMod downloads the update, then closes and opens again with it. Your windows and tabs come back.\n\n"
 				@"macOS then asks again to let ArcMod use \"Arc Safe Storage\": choose Always Allow."
-			: source.addon ? @"The release page has the command that installs it." : @"Download the latest ArcMod DMG and replace ArcMod in Applications.";
+			: source == ArcModTweaksSource() ? @"The release page has the command that installs it." : @"Download the latest ArcMod DMG and replace ArcMod in Applications.";
 		if (source.localTweaks)
 			alert.informativeText = [alert.informativeText stringByAppendingString:@"\n\nThis build has your own tweaks, which the update takes out. Run tools/update-dylib.ts afterwards to put them back."];
 		[alert addButtonWithTitle:installer ? @"Update" : @"Download"];
@@ -1061,7 +1062,7 @@ static void ArcModInstallUpdate(void) {
 		return;
 	}
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = [NSString stringWithFormat:@"Update ArcMod to %@?", version];
+	alert.messageText = [NSString stringWithFormat:@"Update %@ to %@?", source.name, version];
 	alert.informativeText = [NSString stringWithFormat:@"Terminal updates the source in %@ and builds the new ArcMod while you keep browsing. "
 		@"Then it asks ArcMod to quit and reopens it. It takes about a minute.", repository];
 	[alert addButtonWithTitle:@"Update"];
@@ -1369,8 +1370,10 @@ static NSView *ArcModBuildSettingsPane(void) {
 	gSettingsTarget.nameField = name;
 	NSStackView *nameControl = [NSStackView stackViewWithViews:@[name, ArcModSettingsButton(@"Rename", @selector(rename:), ArcModIsEverydayBuild())]];
 	nameControl.spacing = 6;
-	NSString *version = ArcModUpdateSource().shownVersion;
-	NSString *updateTitle = gAvailableUpdate ? [NSString stringWithFormat:@"Update to %@…", gAvailableUpdate] : @"Check for Updates…";
+	NSMutableArray<NSView *> *versions = [NSMutableArray new];
+	for (ArcModReleaseSource *source in ArcModUpdateSources())
+		[versions addObject:ArcModSettingsRow(source.name, source.version ?: @"Unknown version",
+			ArcModSettingsButton(source.action, source == ArcModBaseSource() ? @selector(update:) : @selector(updateTweaks:), ArcModChecksForUpdates()))];
 
 	ArcModBannerView *banner = [ArcModBannerView new];
 	banner.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1409,7 +1412,7 @@ static NSView *ArcModBuildSettingsPane(void) {
 			ArcModSettingsRow(@"Developer menu", @"Arc\u2019s own hidden menu, from the next launch. Careful: some items crash Arc, reset it, or delete things.",
 				ArcModSettingsSwitch([NSUserDefaults.standardUserDefaults boolForKey:ArcModDeveloperMenuKey], @selector(setDeveloperMenu:), YES)),
 		]),
-		ArcModSettingsGroup(@[
+		ArcModSettingsGroup([@[
 			ArcModSettingsRow(@"Import from Arc", @"Copy spaces, tabs, extensions, and logins without modifying Arc.",
 				ArcModSettingsButton(@"Import…", @selector(importFromArc:), ArcModIsEverydayBuild())),
 			ArcModSettingsRow(@"Import from another browser", @"Yab, Dia, Helium, Zen, Chrome, Safari, Firefox and others.",
@@ -1418,9 +1421,7 @@ static NSView *ArcModBuildSettingsPane(void) {
 				ArcModSettingsButton(@"Play Again", @selector(showWelcome:), ArcModOnboardingAvailable())),
 			ArcModSettingsRow(@"Automatic updates", @"Check GitHub releases daily.",
 				ArcModSettingsSwitch(ArcModAutomaticUpdateChecks(), @selector(setAutomaticUpdates:), ArcModChecksForUpdates())),
-			ArcModSettingsRow(@"Version", [version isKindOfClass:NSString.class] ? version : @"Unknown",
-				ArcModSettingsButton(updateTitle, @selector(update:), ArcModChecksForUpdates())),
-		]),
+		] arrayByAddingObjectsFromArray:versions]),
 	]];
 	cards.orientation = NSUserInterfaceLayoutOrientationVertical;
 	cards.alignment = NSLayoutAttributeLeading;
@@ -1476,11 +1477,10 @@ static void ArcModExtendGeneralPane(NSWindow *window) {
 	NSViewController *tabs = [toolbar.delegate isKindOfClass:NSViewController.class] ? (NSViewController *)toolbar.delegate : nil;
 	if (gSettingsPane || !tabs.view.window || ![toolbar.selectedItemIdentifier isEqualToString:@"general"] || !ArcModMemberCardAvailable()) return;
 	if (ArcModMemberPageWindow() == tabs.view.window) return;
-	NSString *version = ArcModUpdateSource().shownVersion;
 	NSDate *checked = [NSUserDefaults.standardUserDefaults objectForKey:ArcModLastUpdateCheckKey];
 	ArcModMemberRows rows = {
 		.updatesOn = ArcModAutomaticUpdateChecks(), .updatesAllowed = ArcModChecksForUpdates(), .importAllowed = ArcModIsEverydayBuild(),
-		.version = version, .newVersion = gAvailableUpdate,
+		.sources = ArcModUpdateSources(),
 		.checked = [checked isKindOfClass:NSDate.class] ? checked : nil,
 	};
 	__weak NSToolbar *shown = toolbar;
@@ -1591,10 +1591,8 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 - (void)setAutomaticUpdates:(NSSwitch *)sender { ArcModSetAutomaticUpdateChecks(sender.state == NSControlStateValueOn); }
 - (void)rename:(id)sender { if (self.nameField) ArcModRename(self.nameField.stringValue); }
 - (void)importFromArc:(id)sender { ArcModImportFromArc(); }
-- (void)update:(id)sender {
-	if (gAvailableUpdate) ArcModInstallUpdate();
-	else ArcModCheckForUpdates(YES);
-}
+- (void)update:(id)sender { ArcModUpdate(ArcModBaseSource()); }
+- (void)updateTweaks:(id)sender { ArcModUpdate(ArcModTweaksSource()); }
 @end
 
 // After a setting changes elsewhere (the ArcMod menu, an update check), show its new state in the pane.
@@ -2077,7 +2075,7 @@ __attribute__((constructor)) static void ArcModInit(void) {
 		void (^checkIfDue)(void) = ^{
 			NSDate *checked = [NSUserDefaults.standardUserDefaults objectForKey:ArcModLastUpdateCheckKey];
 			if (ArcModAutomaticUpdateChecks() && (![checked isKindOfClass:NSDate.class] || -checked.timeIntervalSinceNow > 20 * 60 * 60))
-				ArcModCheckForUpdates(NO);
+				ArcModCheckForUpdates(nil);
 		};
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), checkIfDue);
 		[NSTimer scheduledTimerWithTimeInterval:60 * 60 repeats:YES block:^(__unused NSTimer *timer) { checkIfDue(); }];

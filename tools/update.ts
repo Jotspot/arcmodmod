@@ -6,12 +6,12 @@
 //       what ArcMod's "Update…" menu item runs: everything that can fail (checks, source update, build) happens
 //       while ArcMod keeps running; then it asks ArcMod to quit, swaps in the new build and reopens ArcMod.
 // Releases are vX.Y.Z tags on master.
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { everydayApp, flagValue, runningAt, stagedApp, swapInStagedApp } from "./build-paths";
 
 const root = join(import.meta.dir, "..");
-const RELEASES = "https://api.github.com/repos/CryogenicPlanet/arc/releases?per_page=50";
+const UPSTREAM = "CryogenicPlanet/arc";
 const APP = "ArcMod";
 const BUNDLE_ID = "company.thebrowser.Browser.mod";
 
@@ -39,8 +39,8 @@ const isRelease = (value: unknown): value is { tag_name: string; html_url: strin
   typeof value === "object" && value !== null && typeof (value as { tag_name?: unknown }).tag_name === "string" &&
   typeof (value as { html_url?: unknown }).html_url === "string";
 
-export const latestRelease = async (): Promise<Release | undefined> => {
-  const response = await fetch(RELEASES, { headers: { Accept: "application/vnd.github+json" } });
+export const latestRelease = async (repository = UPSTREAM): Promise<Release | undefined> => {
+  const response = await fetch(`https://api.github.com/repos/${repository}/releases?per_page=50`, { headers: { Accept: "application/vnd.github+json" } });
   if (!response.ok) throw new Error(`GitHub releases: HTTP ${response.status}`);
   const body: unknown = await response.json();
   if (!Array.isArray(body)) throw new Error("GitHub releases: unexpected response");
@@ -83,7 +83,19 @@ const arcModRunning = (): boolean => runningAt(target.path).length > 0;
 
 const relaunch = (): void => void Bun.spawnSync([join(root, "tools/run-mod.sh"), "--app", target.path], { cwd: root, stdout: "inherit", stderr: "inherit" });
 
+// Arc Mod Mod has releases of its own. This only tells about them: its source isn't in upstream's repository.
+const reportTweaks = async (): Promise<void> => {
+  const file = join(root, "resources/arcmodmod.json");
+  if (!existsSync(file)) return;
+  const ours = JSON.parse(readFileSync(file, "utf8")) as { readonly version: string; readonly repository: string };
+  const [latest, version] = [await latestRelease(ours.repository), parseVersion(ours.version)];
+  console.log(latest && version && compareVersions(latest.version, version) > 0
+    ? `Arc Mod Mod ${latest.tag} is available. Release notes: ${latest.url}`
+    : `Arc Mod Mod is up to date (${ours.version}).`);
+};
+
 const update = async (args: ReadonlySet<string>): Promise<void> => {
+  await reportTweaks().catch((error: unknown) => console.error(`Couldn't check Arc Mod Mod: ${error instanceof Error ? error.message : String(error)}`));
   const latest = await latestRelease();
   if (!latest) {
     console.log("No releases yet.");

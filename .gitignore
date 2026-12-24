@@ -36,3 +36,6 @@ scratchpad/
 profiles/
 .vercel/
 .DS_Store
+
+# The hero’s source screenshot
+art/shots/.window.png

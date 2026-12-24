@@ -476,9 +476,19 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 	updates.accessibilityLabel = @"Check for Updates Daily";
 	NSDateFormatter *when = [NSDateFormatter new];
 	[when setLocalizedDateFormatFromTemplate:@"MMMdjmm"];
-	NSString *status = rows.newVersion ? [rows.newVersion stringByAppendingString:@" is available"] :
+	NSMutableArray<NSString *> *news = [NSMutableArray new], *have = [NSMutableArray new], *acts = [NSMutableArray new];
+	NSMutableDictionary<NSString *, NSString *> *links = [NSMutableDictionary new];
+	for (ArcModReleaseSource *source in rows.sources) {
+		if (source.available) [news addObject:[NSString stringWithFormat:@"%@ %@", source.name, source.available]];
+		[have addObject:[NSString stringWithFormat:@"%@ %@", source.name, source.version ?: @"(unknown version)"]];
+		// "Check ArcMod" also starts "Check Arc Mod Mod"'s first letters, but not its words, so each link finds its own.
+		NSString *act = [NSString stringWithFormat:source.available ? source.way == ArcModUpdateInstalls ? @"Update %@" : @"See %@\u2019s update" : @"Check %@", source.name];
+		[acts addObject:act];
+		links[act] = source == rows.sources.lastObject ? @"update:" : @"updateTweaks:";
+	}
+	NSString *status = news.count ? [[news componentsJoinedByString:@" and "] stringByAppendingString:news.count > 1 ? @" are out" : @" is out"] :
 		rows.checked ? [@"Last checked: " stringByAppendingString:[when stringFromDate:rows.checked]] : @"Not checked yet";
-	NSTextField *dot = Label(@"\u25CF", 11, rows.newVersion ? NSColor.systemOrangeColor : rows.checked ? NSColor.systemGreenColor : NSColor.tertiaryLabelColor);
+	NSTextField *dot = Label(@"\u25CF", 11, news.count ? NSColor.systemOrangeColor : rows.checked ? NSColor.systemGreenColor : NSColor.tertiaryLabelColor);
 	dot.accessibilityElement = NO;
 	NSStackView *checked = [NSStackView stackViewWithViews:@[dot, Label(status, 12, NSColor.secondaryLabelColor)]];
 	checked.spacing = 6;
@@ -486,9 +496,8 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 	top.orientation = NSUserInterfaceLayoutOrientationVertical;
 	top.alignment = NSLayoutAttributeLeading;
 	top.spacing = 6;
-	NSString *act = rows.newVersion ? @"Update now" : @"Check now";
-	ArcModCardText *about = [ArcModCardText text:[NSString stringWithFormat:@"You have ArcMod %@. New versions come from GitHub, not The Browser Company. %@.", rows.version ?: @"(unknown version)", act]
-		links:rows.updatesAllowed ? @{act: @"update:"} : @{} receiver:receiver];
+	ArcModCardText *about = [ArcModCardText text:[NSString stringWithFormat:@"You have %@. New versions come from GitHub, not The Browser Company. %@.",
+		[have componentsJoinedByString:@", on "], [acts componentsJoinedByString:@". "]] links:rows.updatesAllowed ? links : @{} receiver:receiver];
 
 	NSButton *gift = [NSButton buttonWithTitle:@"Share ArcMod" image:[NSImage imageWithSystemSymbolName:@"gift" accessibilityDescription:nil] target:self action:@selector(shareArcMod:)];
 	gift.imagePosition = NSImageLeading;

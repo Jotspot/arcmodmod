@@ -1,9 +1,10 @@
 #import <AppKit/AppKit.h>
+#import "ReleaseSource.h"
 
 /// What the boxes beside the card show.
 typedef struct {
 	BOOL updatesOn, updatesAllowed, importAllowed;
-	__unsafe_unretained NSString *version, *newVersion; // newVersion is nil when there's no update
+	__unsafe_unretained NSArray<ArcModReleaseSource *> *sources; // Arc Mod Mod, if it's in there, and ArcMod
 	__unsafe_unretained NSDate *checked;
 } ArcModMemberRows;
 
@@ -14,8 +15,8 @@ NSString *ArcModMemberName(void);
 /// The name the user chose, or nil, when the card has their Mac account's.
 NSString *ArcModChosenName(void);
 void ArcModSetMemberName(NSString *name);
-/// Arc's old Account page: the member card with its buttons, and boxes beside it. `receiver` gets setAutomaticUpdates:, update:
-/// and importFromArc:. `changed` runs after the card changed.
+/// Arc's old Account page: the member card with its buttons, and boxes beside it. `receiver` gets setAutomaticUpdates:, update:,
+/// updateTweaks: and importFromArc:. `changed` runs after the card changed.
 NSView *ArcModBuildMemberPane(ArcModMemberRows rows, id receiver, void (^changed)(void));
 extern const CGFloat ArcModMemberPaneHeight;
 /// Shows `pane` over a Settings window's tabs, with Arc's General settings moved under it, all in one scrolling page. NO if
