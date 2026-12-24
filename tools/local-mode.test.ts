@@ -1,0 +1,197 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { patchLocalMode } from "./patch-local-mode";
+import { hostResolverRules } from "./service-policy";
+import { shortcutBridge, shortcutBridgeOffset, shortcutBridgeSymbol } from "./shortcut-bridge";
+import { localCloseBridge, localCloseBridgeOffset } from "./local-close-bridge";
+import { littleArcBridge, littleArcBridgeAddress, littleArcVariable } from "./little-arc-bridge";
+import { savedIconsBridge, savedIconsBridgeAddress } from "./saved-icons-bridge";
+
+const littleArcBridgeOffset = Number(littleArcBridgeAddress - 0x100000000n);
+const savedIconsBridgeOffset = Number(savedIconsBridgeAddress - 0x100000000n);
+
+const binary = join(import.meta.dir, "../bin/Arc.arm64");
+describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () => {
+  const original = readFileSync(binary);
+  const originalDigest = Bun.hash(original);
+  const patched = patchLocalMode(original);
+
+  test("changes only local gates, Little Arc selection and verified performance sites, keeping the source intact", () => {
+    expect(patched.length).toBe(original.length);
+    expect(Bun.hash(original)).toBe(originalDigest);
+    const changed: number[] = [];
+    original.forEach((byte, i) => { if (byte !== patched[i]) changed.push(i); });
+    expect(changed.length).toBe(416);
+    expect(changed.every((i) => i === 0x186b3ec || (i >= 0x11b52c && i < 0x11b530) || i === 0x11b564 || i === 0x1af800 || i === 0x31cb04 || (i >= 0x313cd0 && i < 0x313cd4) || (i >= shortcutBridgeOffset && i < shortcutBridgeOffset + shortcutBridge.length) || (i >= localCloseBridgeOffset && i < localCloseBridgeOffset + localCloseBridge.length) || (i >= 0x2a3ade8 && i < 0x2a3adec) || (i >= 0x2ab2f48 && i < 0x2ab2f4c) || (i >= 0x2a75744 && i < 0x2a75770) || (i >= 0x2a7cb60 && i < 0x2a7cb64) || (i >= littleArcBridgeOffset && i < littleArcBridgeOffset + littleArcBridge.length) || (i >= 0x2dd24ac && i < 0x2dd24b0) || (i >= 0x23113c && i < 0x231140) || (i >= savedIconsBridgeOffset && i < savedIconsBridgeOffset + savedIconsBridge.length) || (i >= 0xdab528 && i < 0xdab52c) || i === 0x143426c || (i >= 0x1f5f79c && i < 0x1f5f7a4) || (i >= 0x1eee7f0 && i < 0x1eee7f4) || (i >= 0x29ce544 && i < 0x29ce548) || (i >= 0x1dd7c6c && i < 0x1dd7c70) || (i >= 0x290c870 && i < 0x290c874) || (i >= 0x2a98a78 && i < 0x2a98a7c) || (i >= 0xf81a9c && i < 0xf81aa0) || (i >= 0xfcc078 && i < 0xfcc07c))).toBe(true);
+    // The new call must destroy the optional session, and the branch must reach local bootstrap.
+    const target = (offset: number): number => {
+      const immediate = patched.readUInt32LE(offset) & 0x3ffffff;
+      const signed = immediate & 0x2000000 ? immediate - 0x4000000 : immediate;
+      return offset + signed * 4;
+    };
+    expect(target(0x2a75758)).toBe(0x733c);
+    expect(target(0x2a7575c)).toBe(0x2a75868);
+    // Saved icons: only the last step of the no-session path changes, and the bridge rejoins at the function's return.
+    expect(target(0x2dd24ac)).toBe(savedIconsBridgeOffset);
+    expect(target(savedIconsBridgeOffset + 0x10)).toBe(0x5134);
+    expect(target(savedIconsBridgeOffset + 0x30)).toBe(target(0x2dd4a04)); // the same allocation and enum tag calls
+    expect(target(savedIconsBridgeOffset + 0x54)).toBe(target(0x2dd4a34)); // as Arc's own sender, with the same tag
+    expect(patched.readUInt32LE(savedIconsBridgeOffset + 0x50)).toBe(original.readUInt32LE(0x2dd4a30));
+    expect(target(savedIconsBridgeOffset + 0x58)).toBe(0x2dd27b0);
+    expect(savedIconsBridge.length).toBe(0x5c);
+    // The quit warning: one skipped account check.
+    expect(patched.readUInt32LE(0x23113c)).toBe(0xd503201f);
+    // The command bar's most visited sites: built without the signed-in flag, and sent at once instead of after 1 s.
+    expect(patched.readUInt32LE(0x11b52c)).toBe(0xd503201f);
+    expect(patched.readUInt32LE(0x11b564)).toBe(0x52800000);
+    expect(savedIconsBridgeOffset).toBeGreaterThanOrEqual(littleArcBridgeOffset + littleArcBridge.length);
+    expect(savedIconsBridgeOffset + savedIconsBridge.length).toBeLessThanOrEqual(0x4154000);
+    // Little Arc: the site branches to the bridge; one Little Arc by default, Arc's own check when the variable is set.
+    expect(target(0x2a7cb60)).toBe(littleArcBridgeOffset);
+    expect(target(littleArcBridgeOffset + 4)).toBe(0x35ad864); // getenv stub
+    expect(target(littleArcBridgeOffset + 0x18)).toBe(0x8314);
+    expect(target(littleArcBridgeOffset + 0x20)).toBe(0x2a7cbe0);
+    expect(target(littleArcBridgeOffset + 0x34)).toBe(0x82d0);
+    expect(target(littleArcBridgeOffset + 0x3c)).toBe(0x2a7cb78);
+    expect(patched.subarray(0x2a7cb64, 0x2a7cb78)).toEqual(original.subarray(0x2a7cb64, 0x2a7cb78));
+    expect(patched.subarray(littleArcBridgeOffset + 64, littleArcBridgeOffset + 64 + littleArcVariable.length).toString()).toBe(littleArcVariable);
+    expect(original.subarray(littleArcBridgeOffset, littleArcBridgeOffset + littleArcBridge.length).every((byte) => byte === 0)).toBe(true);
+    // In __TEXT's file-backed padding: after the last section (__eh_frame ends 0x41526d8), before the segment's end.
+    expect(littleArcBridgeOffset).toBeGreaterThanOrEqual(0x41526d8);
+    expect(littleArcBridgeOffset + littleArcBridge.length).toBeLessThanOrEqual(0x4154000);
+    // adr/adrp+add targets: the variable name and the two metadata addresses.
+    const adrpAdd = (offset: number): number => {
+      const adrp = patched.readUInt32LE(offset), add = patched.readUInt32LE(offset + 4);
+      const immediate = ((adrp >>> 29) & 3) | (((adrp >>> 5) & 0x7ffff) << 2);
+      const pages = immediate & 0x100000 ? immediate - 0x200000 : immediate;
+      return (offset & ~0xfff) + pages * 4096 + ((add >>> 10) & 0xfff);
+    };
+    const adr = patched.readUInt32LE(littleArcBridgeOffset);
+    expect(littleArcBridgeOffset + ((((adr >>> 5) & 0x7ffff) << 2) | ((adr >>> 29) & 3))).toBe(littleArcBridgeOffset + 64);
+    expect(adrpAdd(littleArcBridgeOffset + 0xc)).toBe(0x29f7828);
+    expect(adrpAdd(littleArcBridgeOffset + 0x24)).toBe(0x2264844);
+    expect(target(0x1af800)).toBe(0x1af868);
+    expect(target(0x31cb04)).toBe(0x31cb50);
+    expect(target(0x1f5f7a0)).toBe(0x1f5f89c);
+    expect(target(0x313cd0)).toBe(shortcutBridgeOffset);
+    expect(target(0x2a3ade8)).toBe(localCloseBridgeOffset);
+    expect(target(localCloseBridgeOffset + 4)).toBe(0x2a3adec);
+    expect(target(localCloseBridgeOffset + 40)).toBe(0x2a3adec);
+    expect(target(shortcutBridgeOffset + 28)).toBe(0x733c);
+    expect(target(shortcutBridgeOffset + 40)).toBe(0x35ad624);
+    expect(target(shortcutBridgeOffset + 68)).toBe(0x313d0c);
+    expect(target(shortcutBridgeOffset + 76)).toBe(0x313e74);
+    expect(patched.subarray(0x31caf4, 0x31cb04)).toEqual(original.subarray(0x31caf4, 0x31cb04));
+    expect(patched.subarray(0x2a7cb58, 0x2a7cb60)).toEqual(original.subarray(0x2a7cb58, 0x2a7cb60));
+  });
+
+  test("local close fallback keeps native cleanup and every global account getter intact", () => {
+    expect(patched.subarray(0x2a3add4, 0x2a3ade8)).toEqual(original.subarray(0x2a3add4, 0x2a3ade8));
+    expect(patched.subarray(0x2a3adec, 0x2a3b7a8)).toEqual(original.subarray(0x2a3adec, 0x2a3b7a8));
+    expect(patched.subarray(0x16f1c0, 0x16f324)).toEqual(original.subarray(0x16f1c0, 0x16f324));
+    expect(localCloseBridge.readUInt32LE(0)).toBe(0xb4000041);
+    expect(localCloseBridgeOffset + localCloseBridge.length).toBeLessThanOrEqual(0x3138);
+  });
+
+  test("app icons are available without an account; the signed-in availability rules are unchanged", () => {
+    expect(patched.readUInt32LE(0x1eee7f0)).toBe(0x52800000);
+    expect(original.readUInt32LE(0x1eee7f0)).toBe(0x1a9f07e0);
+    expect(patched.subarray(0x1eee6d4, 0x1eee7f0)).toEqual(original.subarray(0x1eee6d4, 0x1eee7f0));
+    expect(patched.subarray(0x1eee7f4, 0x1eee9ac)).toEqual(original.subarray(0x1eee7f4, 0x1eee9ac));
+  });
+
+  test("Tidy Tabs and Tidy Tab Titles drop only their rollout flags and their own account requirement", () => {
+    for (const gate of [0x29ce544, 0x290c870, 0x2a98a78]) {
+      expect(original.readUInt32LE(gate) >>> 24).toBe(0x36); // tbz wN, #0: skip when the flag is off
+      expect(patched.readUInt32LE(gate)).toBe(0xd503201f); // nop
+    }
+    expect(patched.subarray(0x29ce548, 0x29ce550)).toEqual(original.subarray(0x29ce548, 0x29ce550));
+    // movz w9, #mask: one bit per AI feature that needs an account token. renamePinnedTabs is 0, groupTabs is 7.
+    const mask = (bytes: Buffer): number => (bytes.readUInt32LE(0x1dd7c6c) >>> 5) & 0xffff;
+    expect(patched.readUInt32LE(0x1dd7c6c) & ~(0xffff << 5)).toBe(original.readUInt32LE(0x1dd7c6c) & ~(0xffff << 5));
+    expect(mask(original) ^ mask(patched)).toBe((1 << 7) | 1);
+    expect(mask(original) & ((1 << 7) | 1)).toBe((1 << 7) | 1);
+  });
+
+  test("local saved-window restore preserves state destruction and native saved-data checks", () => {
+    expect(patched.readUInt32LE(0x2ab2f48)).toBe(0xd503201f);
+    expect(patched.subarray(0x2ab2f1c, 0x2ab2f48)).toEqual(original.subarray(0x2ab2f1c, 0x2ab2f48));
+    expect(patched.subarray(0x2ab2f4c, 0x2ab3410)).toEqual(original.subarray(0x2ab2f4c, 0x2ab3410));
+    expect(patched.subarray(0x2a4f2a0, 0x2a4f36c)).toEqual(original.subarray(0x2a4f2a0, 0x2a4f36c));
+  });
+
+  test("shortcut bridge preserves shared state-failure cleanup and the first original instruction", () => {
+    expect(patched.subarray(0x313cd4, 0x313d0c)).toEqual(original.subarray(0x313cd4, 0x313d0c));
+    expect(patched.subarray(0x314840, 0x314858)).toEqual(original.subarray(0x314840, 0x314858));
+    expect(patched.subarray(0x3138, 0x3150)).toEqual(original.subarray(0x3138, 0x3150));
+    expect(patched.subarray(shortcutBridgeOffset, shortcutBridgeOffset + shortcutBridge.length)).toEqual(shortcutBridge);
+    expect(shortcutBridge.subarray(80, 80 + shortcutBridgeSymbol.length).toString()).toBe(shortcutBridgeSymbol);
+    expect(shortcutBridge.readUInt32LE(0)).toBe(0xa9bf7bfd);
+    expect(shortcutBridge.readUInt32LE(64)).toBe(0xa8c17bfd);
+    expect(shortcutBridge.readUInt32LE(72)).toBe(0xa8c17bfd);
+    expect(shortcutBridge.readUInt32LE(52)).toBe(0xf9413e60); // original NSMenuItem stack slot
+  });
+
+  test("Settings completes only the CloudKit status effect through the existing native continuation", () => {
+    expect(patched.readUInt32LE(0x1f5f79c)).toBe(0xf90082df); // str xzr,[x22,#0x100], couldNotDetermine
+    expect(patched.subarray(0x1f5f7a4, 0x1f5f89c)).toEqual(original.subarray(0x1f5f7a4, 0x1f5f89c));
+    expect(patched.subarray(0x1f5f89c, 0x1f5f8ec)).toEqual(original.subarray(0x1f5f89c, 0x1f5f8ec));
+  });
+
+  test("preserves the Foundation indirect-result ABI and LDConfig's other defaults", () => {
+    expect(patched.readUInt32LE(0xdab528)).toBe(0xf900011f); // str xzr,[x8], eight-byte OptionSet
+    expect(patched.subarray(0xdab520, 0xdab528)).toEqual(original.subarray(0xdab520, 0xdab528));
+    expect(patched.subarray(0xdab52c, 0xdab534)).toEqual(original.subarray(0xdab52c, 0xdab534));
+    expect(patched.readUInt32LE(0x143426c)).toBe(0x38286abf); // only startOnline's store becomes false
+    expect(patched.subarray(0x143425c, 0x143426c)).toEqual(original.subarray(0x143425c, 0x143426c));
+    expect(patched.subarray(0x1434270, 0x143427c)).toEqual(original.subarray(0x1434270, 0x143427c));
+    expect(patched.readUInt32LE(0xf81a9c)).toBe(0xd503201f); // nop SentrySDK.startWithConfigureOptions:
+    expect(patched.subarray(0xf81a90, 0xf81a9c)).toEqual(original.subarray(0xf81a90, 0xf81a9c));
+    expect(patched.subarray(0xf81aa0, 0xf81aa8)).toEqual(original.subarray(0xf81aa0, 0xf81aa8));
+    // AnalyticsClient.liveValue branches to Arc's built-in no-op initializer (0x100fcde50).
+    expect(patched.readUInt32LE(0xfcc078)).toBe(0x94000776);
+    expect(patched.subarray(0xfcc068, 0xfcc078)).toEqual(original.subarray(0xfcc068, 0xfcc078));
+    expect(patched.subarray(0xfcc07c, 0xfcc084)).toEqual(original.subarray(0xfcc07c, 0xfcc084));
+  });
+
+  test("is idempotent", () => expect(patchLocalMode(patched)).toEqual(patched));
+
+  test("rejects another version without mutating its bytes", () => {
+    const mismatch = Buffer.from(original);
+    mismatch[0x2a75744] = 1;
+    const digest = Bun.hash(mismatch);
+    expect(() => patchLocalMode(mismatch)).toThrow("fingerprint mismatch");
+    expect(Bun.hash(mismatch)).toBe(digest);
+  });
+
+  test("rejects drift in either performance fingerprint", () => {
+    for (const offset of [0xdab524, 0x2dd2494, 0x1434264, 0xf81a9c, 0xfcc078, 0x313cd0, 0x2a3ade8, 0x2ab2f48]) {
+      const mismatch = Buffer.from(original);
+      mismatch[offset] = 0;
+      const digest = Bun.hash(mismatch);
+      expect(() => patchLocalMode(mismatch)).toThrow("fingerprint mismatch");
+      expect(Bun.hash(mismatch)).toBe(digest);
+    }
+  });
+
+  test("refuses occupied header padding without changing input", () => {
+    const occupied = Buffer.from(original);
+    occupied[shortcutBridgeOffset] = 1;
+    const digest = Bun.hash(occupied);
+    expect(() => patchLocalMode(occupied)).toThrow("fingerprint mismatch");
+    expect(Bun.hash(occupied)).toBe(digest);
+  });
+
+  test("rejects wrong architecture and truncated input", () => {
+    const wrongArchitecture = Buffer.from(original);
+    wrongArchitecture.writeUInt32LE(7, 4);
+    expect(() => patchLocalMode(wrongArchitecture)).toThrow("thin arm64");
+    expect(() => patchLocalMode(original.subarray(0, 32))).toThrow("truncated");
+  });
+});
+
+test("Chromium keeps shared Firebase/web backends available to ordinary websites", () => {
+  expect(hostResolverRules).toContain("MAP *.arc.net ~NOTFOUND");
+  expect(hostResolverRules).not.toMatch(/firebase|firestore|identitytoolkit|securetoken|launchdarkly|segment|sentry/);
+});

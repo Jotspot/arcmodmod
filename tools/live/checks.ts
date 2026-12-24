@@ -1,0 +1,1657 @@
+// What the live tests do. Each group starts from a fresh test profile. Add a check here for every bug that reaches the
+// everyday ArcMod, and make it look at the visible result.
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
+import { attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
+import type { Result } from "./results";
+import type { Window } from "./harness";
+
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAHgAAABaCAIAAADytinCAAAAhUlEQVR4nO3QQQkAIADAQLuJ/VOYxhIivuQQFuBjc+2hB0R8VNDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8dHz1uWvvVVoMAAAAASUVORK5CYII=", "base64");
+// A plain red picture, easy to find on screen when it's as small as an icon.
+const redIcon = ((): Buffer => {
+  const part = (name: string, data: Buffer): Buffer => {
+    const body = Buffer.concat([Buffer.from(name), data]);
+    const length = Buffer.alloc(4);
+    const sum = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, sum]);
+  };
+  const size = Buffer.from([0, 0, 0, 32, 0, 0, 0, 32, 8, 2, 0, 0, 0]);
+  const row = Buffer.concat([Buffer.from([0]), Buffer.concat(Array.from({ length: 32 }, () => Buffer.from([255, 0, 0])))]);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), part("IHDR", size), part("IDAT", deflateSync(Buffer.concat(Array.from({ length: 32 }, () => row)))), part("IEND", Buffer.alloc(0))]);
+})();
+const html = (title: string, body: string): Response => new Response(`<!doctype html><meta charset=utf8><title>${title}</title>${body}`, { headers: { "content-type": "text/html" } });
+const menuPage = `<style>body{margin:0;font:16px system-ui}section{height:110px;padding:8px}</style>
+<section><a id=link href="/color/20c060">a test link</a></section><section><img id=image width=120 height=90 src=/image.png></section>
+<section><canvas id=canvas width=160 height=90 hidden></canvas><video id=video width=160 height=90 muted autoplay></video></section>
+<section><span id=selection>selected words</span></section><section><input id=input value="typed wrods"></section><section id=page>plain page</section>
+<script>const c=canvas.getContext('2d');setInterval(()=>{c.fillStyle='hsl('+Date.now()/20%360+' 80% 50%)';c.fillRect(0,0,160,90)},50);video.srcObject=canvas.captureStream();
+const point=k=>{getSelection().removeAllRanges();if(k==='selection'){const r=document.createRange();r.selectNodeContents(selection);getSelection().addRange(r)}
+if(k==='input'){input.focus();input.select()}const b=document.getElementById(k).getBoundingClientRect();return [b.x+Math.min(30,b.width/2),b.y+b.height/2]}</script>`;
+
+// Asks for protected media with Clear Key, which every browser has and which needs no license server. `mode` is what the
+// player does with the license: refuse (a bad one), silent (none), leave (closes three sessions unanswered), later (a good one, then a bad one),
+// or what
+// mustn't count as a failure: skip (closes two), plays (a good license, then closes three), qualities (a bad license,
+// then a good one) and unused (a bad license for keys no player uses).
+const drmPage = `<style>html{background:#20c0b0}</style><script>(async()=>{const mode=new URLSearchParams(location.search).get('mode'),bytes=x=>new TextEncoder().encode(JSON.stringify(x)),id='AAAAAAAAAAAAAAAAAAAAAA';
+const access=await navigator.requestMediaKeySystemAccess('org.w3.clearkey',[{initDataTypes:['keyids'],videoCapabilities:[{contentType:'video/webm; codecs="vp9"'}]}]),keys=await access.createMediaKeys();
+window.player=document.createElement('video');if(mode!=='unused')await player.setMediaKeys(keys);
+const ask=()=>new Promise(done=>{const s=keys.createSession();s.addEventListener('message',()=>done(s),{once:true});s.generateRequest('keyids',bytes({kids:[id]}))});
+const leave=async times=>{for(let i=0;i<times;i++)await (await ask()).close()};
+if(['refuse','unused','qualities'].includes(mode))await (await ask()).update(bytes('no')).catch(()=>0);
+if(mode==='silent')window.waiting=await ask();
+if(['plays','qualities','later'].includes(mode))await (window.playing=await ask()).update(bytes({keys:[{kty:'oct',kid:id,k:id}],type:'temporary'}));
+if(mode==='later')await (await ask()).update(bytes('no')).catch(()=>0);
+if(mode!=='silent')await leave(mode==='skip'?2:mode==='leave'||mode==='plays'?3:0);window.outcome='done'})().catch(e=>{window.outcome=String(e)}).then(()=>parent.postMessage(window.outcome,'*'))</script>`;
+// The cookies Safari's engine sent for the page above.
+const safariCookies = { last: "" };
+
+export const serve = () => Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch: (request) => {
+    const path = new URL(request.url).pathname;
+    // A page in one plain color, so a test can see whether it is really on screen. With `safari`, Safari's engine gets another one.
+    const safari = /^[0-9a-f]{6}$/.exec(new URL(request.url).searchParams.get("safari") ?? "")?.[0];
+    const color = safari !== undefined && !(request.headers.get("user-agent") ?? "").includes("Chrome/") ? safari : /^\/color\/([0-9a-f]{6})$/.exec(path)?.[1];
+    if (color !== undefined) return html(color, `<style>html{background:#${color}}a{position:fixed;inset:0 50% 50% 0;display:block}</style><a id=a></a><script>const q=new URLSearchParams(location.search);a.href=q.get('to')??'';a.target=q.get('target')??''</script>`);
+    if (path === "/drm") {
+      if ((request.headers.get("user-agent") ?? "").includes("Chrome/")) {
+        const page = html("drm", drmPage);
+        for (const cookie of ["session=chromium; HttpOnly; Path=/", "kept=yes; Max-Age=3600; SameSite=Lax; Path=/"]) page.headers.append("set-cookie", cookie);
+        return page;
+      }
+      safariCookies.last = request.headers.get("cookie") ?? "";
+      return html("drm", "<style>html{background:#a020c0}</style>");
+    }
+    // A page with the one above from another site in it.
+    if (path === "/embed") return html("embed", `<iframe src="http://localhost:${new URL(request.url).port}/drm?mode=refuse" allow="encrypted-media"></iframe><script>addEventListener("message",e=>{if(e.origin!==location.origin)window.outcome=e.data})</script>`);
+    // Draws once, so a picture that Chromium drops isn't replaced by the next frame.
+    if (path === "/webgl") return html("webgl", `<style>html{background:#123}body{margin:0}canvas{width:100vw;height:100vh;display:block}</style><canvas id=c width=1600 height=1000></canvas><script>window.lost=0;window.hidden=0;c.addEventListener('webglcontextlost',()=>lost++);document.addEventListener('visibilitychange',()=>{if(document.hidden)window.hidden++});const g=c.getContext('webgl2');g.clearColor(0x70/255,0xc0/255,0x20/255,1);g.clear(g.COLOR_BUFFER_BIT)</script>`);
+    if (path === "/film") return html("film", `<style>html{background:#123}</style><canvas id=c width=320 height=180></canvas><video id=v width=320 muted autoplay></video><script>const x=c.getContext('2d');setInterval(()=>{x.fillStyle='#e02080';x.fillRect(0,0,320,180)},50);v.srcObject=c.captureStream()</script>`);
+    if (path === "/menu") return html("menus", menuPage);
+    if (path === "/go") return new Response(null, { status: 302, headers: { location: new URL(request.url).searchParams.get("to") ?? "/" } });
+    if (path === "/with-icon") return html("icon", `<link rel=icon href="${new URL(request.url).searchParams.get("at") ?? ""}">`);
+    if (path === "/pinned") return html("pinned", "<link rel=icon href=/red.png>");
+    if (path === "/red.png") return new Response(redIcon, { headers: { "content-type": "image/png" } });
+    if (path === "/image.png") return new Response(png, { headers: { "content-type": "image/png" } });
+    if (path === "/auth") return new Response("sign in", { status: 401, headers: { "www-authenticate": "Basic realm=test" } });
+    if (path === "/file.zip") return new Response("zip", { headers: { "content-disposition": "attachment; filename=test.zip" } });
+    if (path === "/tool.command") return new Response("echo", { headers: { "content-type": "application/octet-stream", "content-disposition": "attachment; filename=tool.command" } });
+    if (path === "/broken.crx") return new Response("not an extension", { headers: { "content-type": "application/x-chrome-extension" } });
+    if (path === "/slow.bin") return new Response(new ReadableStream({ pull: async (controller) => { await Bun.sleep(200); controller.enqueue(new Uint8Array(1000)); } }), { headers: { "content-disposition": "attachment; filename=slow.bin" } });
+    if (path === "/login") return html("login", "<form action=/done method=post><input name=user autocomplete=username><input name=pass type=password autocomplete=current-password><button>go</button></form>");
+    if (path === "/address") return html("address", "<form action=/done method=post><input name=name autocomplete=name><input name=line autocomplete=address-line1><input name=city autocomplete=address-level2><input name=zip autocomplete=postal-code><input name=country autocomplete=country><input name=tel autocomplete=tel><button>go</button></form>");
+    if (path === "/card") return html("card", "<form action=/done method=post><input name=ccname autocomplete=cc-name><input name=cc autocomplete=cc-number><input name=exp autocomplete=cc-exp><input name=cvc autocomplete=cc-csc><button>go</button></form>");
+    return html(path.slice(1), `<p>${path}</p>`);
+  },
+});
+type Site = { readonly url: string };
+export type Group = { readonly name: string; readonly run: (site: Site, report: (result: Result) => void) => Promise<void> };
+
+// Starts over after a failure, so one crash doesn't hide the checks after it.
+const steadily = async (report: (result: Result) => void, result: Result, again: () => Promise<void>): Promise<void> => {
+  report(result);
+  if (result.outcome === "crash" || result.outcome === "stuck") await again();
+};
+const unexpectedWindow = async (expected: (window: Window) => boolean = () => false): Promise<string | undefined> => {
+  const strangers = chromeWindows(await windows()).filter((window) => !expected(window));
+  return strangers.length === 0 ? undefined : `a Chrome window is on screen: ${strangers.map((window) => `${window.class} "${window.title}" ${window.width}x${window.height}`).join(", ")}`;
+};
+
+export const menuKinds = ["link", "image", "video", "selection", "input", "page"] as const;
+// Speech talks out loud, Services and Share open other apps.
+const menuSkips = /^(Services|Share)|Start Speaking/;
+export const rightClick = async (page: Page, kind: string, item: string | null): Promise<{ readonly result: string; readonly items: readonly MenuItem[] }> => {
+  await probe({ do: "arm", item });
+  const point = await page.evaluate(`point("${kind}")`);
+  const [x, y] = Array.isArray(point) ? point as readonly number[] : [];
+  if (x === undefined || y === undefined) throw new Error("the test page didn't answer");
+  for (const type of ["mousePressed", "mouseReleased"]) void page.send("Input.dispatchMouseEvent", { type, x, y, button: "right", clickCount: 1 });
+  const menu = await waitFor(async () => {
+    const answer = await probe({ do: "contextMenu" });
+    return answer !== undefined && answer.result !== "none" && answer.result !== "pressing" ? answer : undefined;
+  }, 4);
+  return { result: String(menu?.result ?? "no menu"), items: (menu?.items ?? []) as readonly MenuItem[] };
+};
+// What pressing an item must do, for the items whose result is easy to see.
+const menuResult = async (kind: string, item: string, site: Site): Promise<string | undefined> => {
+  const clipboard = await probe({ do: "clipboard" });
+  const copied = String(clipboard?.text ?? "");
+  const types = Array.isArray(clipboard?.types) ? clipboard.types.join(" ") : "";
+  const expected = kind === "link" && item === "Copy Link Address" ? `${site.url}/color/20c060` : kind === "image" && item === "Copy Image Address" ? `${site.url}/image.png` : kind === "selection" && item === "Copy" ? "selected words" : undefined;
+  if (expected !== undefined && copied !== expected) return `the clipboard has "${copied}", not "${expected}"`;
+  if (item === "Copy Image" && !/png|tiff/i.test(types)) return `no image on the clipboard (${types})`;
+  if (/^Open .* in New Tab$/.test(item) && !(await targets()).some((target) => target.url.startsWith(site.url) && !target.url.includes("/menu"))) return "no new tab";
+  if (kind === "link" && item in linkPlaces) return await linkPlaces[item]?.();
+  if (item.startsWith("Print")) return (await windows()).some((window) => window.width > 600 && window.attached && (window.sheet || chromeWindows([window]).length > 0)) ? undefined : "no print dialog attached to the window";
+  if (item.startsWith("Cast")) return chromeWindows(await windows()).some((window) => window.width < 420) ? undefined : "no list of devices";
+  return await unexpectedWindow();
+};
+// Where the linked page (plain green) has to be on screen. "Open Link in New Tab" opens it behind the current one.
+const greenIn = async (window: string, least: number): Promise<boolean> =>
+  await waitFor(async () => (await shows("20c060")).some((seen) => seen.window === window && seen.part > least) ? true : undefined, 5) === true;
+const browserWindows = async (): Promise<number> => (await windows()).filter((window) => window.class === "Arc.BrowserWindow").length;
+const linkPlaces: Readonly<Record<string, () => Promise<string | undefined>>> = {
+  "Open Link in New Window": async () => await browserWindows() !== 2 ? "no second Arc window" : await greenIn("Arc.BrowserWindow", 0.5) ? await unexpectedWindow() : "the new window doesn't show the page",
+  "Open Link in Incognito Window": async () => await browserWindows() !== 2 ? "no second Arc window" : await greenIn("Arc.BrowserWindow", 0.5) ? await unexpectedWindow() : "the new window doesn't show the page",
+  "Open Link in Little Arc": async () => await greenIn("Arc.LittleBrowserWindow", 0.5) ? await unexpectedWindow() : "Little Arc doesn't show the page",
+  "Open Link in Split View": async () => {
+    if (!(await greenIn("Arc.BrowserWindow", 0.2))) return "the page isn't next to the current one";
+    const part = Math.max(...(await shows("20c060")).map((seen) => seen.part));
+    return part > 0.6 ? "the page took the whole window" : await unexpectedWindow();
+  },
+};
+// The menus Arc's own engine shows (recorded 2026-12-16, Arc 1.168.0). Something missing is a lost feature; something
+// extra is usually a Chrome feature that needs Chrome's toolbar or side panel and does nothing here.
+const arcMenus: Readonly<Record<(typeof menuKinds)[number], readonly string[]>> = {
+  link: ["Open Link in New Tab", "Open Link in New Window", "Open Link in Split View", "Open Link in Little Arc", "Open Link in Incognito Window", "Save Link As…", "Copy Link Address", "Copy", "Copy Link to Highlight", "Search Google for “a test link”", "Print…", "Inspect"],
+  image: ["Load Image", "Open Image in New Tab", "Save Image As…", "Copy Image", "Copy Image Address", "Inspect"],
+  video: ["Loop", "Show All Controls", "Open Video in New Tab", "Save Video Frame As…", "Save Video As…", "Copy Video Frame", "Copy Video Address", "Picture in Picture", "Cast…", "Inspect"],
+  selection: ["Look Up “selected words”", "Search Google for “selected words”", "Copy", "Copy Link to Highlight", "Print…", "Inspect"],
+  input: ["Look Up “typed wrods”", "Search Google for “typed wrods”", "Emoji & Symbols", "Import Passwords", "Undo", "Redo", "Cut", "Copy", "Paste", "Paste and Match Style", "Select All", "Print…", "Language Settings", "Writing Direction > Default", "Writing Direction > Left to Right", "Writing Direction > Right to Left", "Inspect"],
+  page: ["Back", "Forward", "Reload", "Save As…", "Print…", "Cast…", "Translate to English", "View Page Source", "Inspect"],
+};
+// Extra on purpose: the first opens its results in a tab, the second is Arc's own and always off without an account.
+const extraItems = /^Search Video Frame|^Capture Image…$/;
+
+const contextMenus: Group = { name: "context menus", run: async (site, report) => {
+  for (const kind of menuKinds) {
+    await start();
+    const first = await openTab(`${site.url}/menu`);
+    const { items } = await rightClick(first, kind, null);
+    first.close();
+    await closeTab(first.target);
+    const offered = items.map((item) => item.path).filter((path) => !menuSkips.test(path) && !path.startsWith("Speech"));
+    const missing = arcMenus[kind].filter((path) => !offered.includes(path));
+    const extra = offered.filter((path) => !arcMenus[kind].includes(path) && !extraItems.test(path));
+    const differences = [...missing.map((path) => `missing: ${path}`), ...extra.map((path) => `extra: ${path}`)].join(", ");
+    report(differences === "" ? { name: `${kind} menu has the items Arc's engine has`, outcome: "pass", detail: "" } : { name: `${kind} menu has the items Arc's engine has`, outcome: "wrong", detail: differences });
+    for (const { path, enabled } of items.filter((item) => !menuSkips.test(item.path))) {
+      if (!enabled) continue;
+      const result = await watch(`right click ${kind}: ${path}`, async () => {
+        const page = await openTab(`${site.url}/menu`);
+        const { result: pressed } = await rightClick(page, kind, path);
+        await Bun.sleep(900);
+        const wrong = pressed === "pressed" ? await menuResult(kind, path, site) : `the item wasn't pressed (${pressed})`;
+        page.close();
+        await probe({ do: "dismiss" });
+        await closeTab(page.target);
+        return wrong;
+      });
+      report(result);
+      // Anything that opened a window starts over, so the next check doesn't see it.
+      if (result.outcome !== "pass" || /Window|Split|Little|Save|Print|Cast|Inspect/.test(path)) await start();
+    }
+  }
+} };
+
+// Left out: Bluetooth and serial ports. The app waits until a person answers macOS's question about Bluetooth.
+// Things a page can ask for. The answer doesn't matter; the browser has to survive the request, and the tab closing under it.
+const requests: readonly (readonly [string, string])[] = [
+  ["alert", "setTimeout(()=>alert('hi'))"], ["confirm", "setTimeout(()=>confirm('sure?'))"], ["prompt", "setTimeout(()=>prompt('name?'))"],
+  ["alert from a frame", "setTimeout(()=>{const f=document.createElement('iframe');document.body.append(f);f.contentWindow.alert('hi')})"],
+  ["leave page question", "addEventListener('beforeunload',e=>e.preventDefault());setTimeout(()=>location='/next')"],
+  ["location", "navigator.geolocation.getCurrentPosition(()=>0,()=>0)"], ["notifications", "void Notification.requestPermission()"],
+  ["camera", "void navigator.mediaDevices.getUserMedia({video:true}).catch(()=>0)"], ["microphone", "void navigator.mediaDevices.getUserMedia({audio:true}).catch(()=>0)"],
+  ["camera and microphone", "void navigator.mediaDevices.getUserMedia({video:true,audio:true}).catch(()=>0)"],
+  ["screen sharing", "void navigator.mediaDevices.getDisplayMedia({video:true}).catch(()=>0)"], ["tab sharing", "void navigator.mediaDevices.getDisplayMedia({video:true,preferCurrentTab:true}).catch(()=>0)"],
+  ["read clipboard", "void navigator.clipboard.read().catch(()=>0)"], ["write clipboard", "void navigator.clipboard.writeText('x').catch(()=>0)"],
+  ["MIDI", "void navigator.requestMIDIAccess({sysex:true}).catch(()=>0)"], ["idle detection", "void IdleDetector.requestPermission().catch(()=>0)"],
+  ["local fonts", "void queryLocalFonts().catch(()=>0)"], ["window placement", "void getScreenDetails().catch(()=>0)"], ["persistent storage", "void navigator.storage.persist()"],
+  ["storage access", "void document.requestStorageAccess().catch(()=>0)"], ["USB", "void navigator.usb.requestDevice({filters:[]}).catch(()=>0)"], ["HID", "void navigator.hid.requestDevice({filters:[]}).catch(()=>0)"],
+  ["open a file", "void showOpenFilePicker().catch(()=>0)"], ["save a file", "void showSaveFilePicker().catch(()=>0)"], ["open a folder", "void showDirectoryPicker().catch(()=>0)"],
+  ["file input", "{const i=document.createElement('input');i.type='file';document.body.append(i);i.click()}"], ["color input", "{const i=document.createElement('input');i.type='color';document.body.append(i);i.showPicker()}"],
+  ["date input", "{const i=document.createElement('input');i.type='date';document.body.append(i);i.showPicker()}"], ["select list", "{const s=document.createElement('select');s.innerHTML='<option>a<option>b';document.body.append(s);s.showPicker()}"],
+  ["eye dropper", "void new EyeDropper().open().catch(()=>0)"], ["print", "setTimeout(()=>print())"],
+  ["create passkey", "void navigator.credentials.create({publicKey:{challenge:new Uint8Array(16),rp:{name:'t'},user:{id:new Uint8Array(8),name:'n',displayName:'n'},pubKeyCredParams:[{type:'public-key',alg:-7}]}}).catch(()=>0)"],
+  ["use passkey", "void navigator.credentials.get({publicKey:{challenge:new Uint8Array(16)}}).catch(()=>0)"], ["passkey autofill", "void navigator.credentials.get({mediation:'conditional',publicKey:{challenge:new Uint8Array(16)}}).catch(()=>0)"],
+  ["saved password request", "void navigator.credentials.get({password:true}).catch(()=>0)"], ["save password request", "void navigator.credentials.store(new PasswordCredential({id:'u',password:'p'})).catch(()=>0)"],
+  ["one-time code", "void navigator.credentials.get({otp:{transport:['sms']}}).catch(()=>0)"],
+  ["sign in with another site", "void navigator.credentials.get({identity:{providers:[{configURL:location.origin+'/fedcm.json',clientId:'1'}]}}).catch(()=>0)"],
+  ["payment", "try{void new PaymentRequest([{supportedMethods:'https://example.com/pay'}],{total:{label:'t',amount:{currency:'USD',value:'1'}}}).show().catch(()=>0)}catch{}"],
+  ["full screen", "void document.documentElement.requestFullscreen().catch(()=>0)"], ["pointer lock", "void document.body.requestPointerLock()"], ["keyboard lock", "void navigator.keyboard.lock()"],
+  ["picture in picture document", "void documentPictureInPicture.requestWindow().catch(()=>0)"], ["pop-up", "void open('/next','x','width=300,height=300')"], ["two pop-ups", "open('/a');open('/b')"],
+  ["pop-up that closes itself", "{const w=open('/next','y','width=300,height=300');setTimeout(()=>w?.close(),300)}"], ["unknown app link", "location='arcmod-test-scheme:hello'"],
+  ["protocol handler", "navigator.registerProtocolHandler('web+arcmod',location.origin+'/?q=%s')"], ["sign-in box", "location='/auth'"], ["bad certificate page", "location='https://127.0.0.1:1/'"],
+  ["zip download", "location='/file.zip'"], ["risky download", "location='/tool.command'"], ["two downloads", "for(const n of [1,2]){const a=document.createElement('a');a.href='/file.zip?'+n;a.download='';a.click()}"],
+  ["download still running", "location='/slow.bin'"], ["speech recognition", "try{new (window.SpeechRecognition||webkitSpeechRecognition)().start()}catch{}"], ["wake lock", "void navigator.wakeLock.request().catch(()=>0)"],
+  ["badge", "void navigator.setAppBadge(3).catch(()=>0)"], ["cast", "try{void new PresentationRequest('/next').start().catch(()=>0)}catch{}"], ["remote playback", "{const v=document.createElement('video');v.src='/x.mp4';document.body.append(v);void v.remote?.prompt().catch(()=>0)}"],
+  ["hung page", "setTimeout(()=>{const t=Date.now();while(Date.now()-t<6000);})"],
+];
+const pageRequests: Group = { name: "page requests", run: async (site, report) => {
+  await start();
+  // macOS's colour picker stays over the whole screen after the eye dropper opens, which hides later tabs, and it
+  // comes back while the app that asked for it runs. So the eye-dropper checks go last and the app quits first.
+  const dropperLast = [...requests.filter(([name]) => name !== "eye dropper"), ...requests.filter(([name]) => name === "eye dropper")];
+  for (const [name, code] of dropperLast) {
+    for (const ending of ["tab closes", "page reloads"]) {
+      const result = await watch(`${name}, then the ${ending}`, async () => {
+        const page = await openTab(`${site.url}/next`);
+        await page.send("Runtime.evaluate", { expression: code, userGesture: true });
+        await Bun.sleep(1300);
+        if (ending === "tab closes") await closeTab(page.target);
+        else await Promise.race([page.send("Page.reload"), Bun.sleep(1500)]);
+        await Bun.sleep(700);
+        await probe({ do: "dismiss" });
+        page.close();
+        await closeTab(page.target);
+        return undefined;
+      });
+      await steadily(report, result, start);
+    }
+  }
+  await steadily(report, await watch("the eye dropper opens", async () => {
+    const page = await openTab(`${site.url}/next`);
+    const opened = await page.evaluate("(()=>{const c=new AbortController();window.stopDropper=()=>c.abort();return Promise.race([new EyeDropper().open({signal:c.signal}).then(()=>'picked',e=>'refused: '+e.message),new Promise(r=>setTimeout(()=>r('open'),1500))])})()");
+    await page.evaluate("window.stopDropper()");
+    await Bun.sleep(500);
+    page.close();
+    await closeTab(page.target);
+    return opened === "open" ? undefined : String(opened);
+  }), start);
+  await stop();
+  endColorPickers();
+} };
+
+const typing = (values: Readonly<Record<string, string>>): string => `(async()=>{for(const [k,v] of Object.entries(${JSON.stringify(values)})){const e=document.querySelector('[name='+k+']');e.focus();document.execCommand('insertText',false,v)}await new Promise(r=>setTimeout(r,300));document.querySelector('button').click()})()`;
+const forms: Group = { name: "forms", run: async (site, report) => {
+  await start();
+  const fill = async (path: string, values: Readonly<Record<string, string>>): Promise<string | undefined> => {
+    const page = await openTab(`${site.url}${path}`);
+    await page.send("Runtime.evaluate", { expression: typing(values), userGesture: true });
+    await Bun.sleep(2500);
+    page.close();
+    const again = await openTab(`${site.url}${path}`);
+    const point = await again.evaluate("(b=>[b.x+20,b.y+8])(document.querySelector('input').getBoundingClientRect())");
+    const [x, y] = Array.isArray(point) ? point as readonly number[] : [];
+    for (const type of ["mousePressed", "mouseReleased"]) if (x !== undefined && y !== undefined) await again.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+    for (const key of ["ArrowDown", "Enter", "Escape"]) await again.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, windowsVirtualKeyCode: { ArrowDown: 40, Enter: 13, Escape: 27 }[key] ?? 0 });
+    await Bun.sleep(700);
+    again.close();
+    await closeTab(page.target);
+    await closeTab(again.target);
+    return undefined;
+  };
+  const cases: readonly (readonly [string, string, Readonly<Record<string, string>>])[] = [
+    ["save a password, then use it", "/login", { user: "someone", pass: "correct horse battery" }], ["change a password", "/login", { user: "someone", pass: "another one 123" }],
+    ["save an address, then use it", "/address", { name: "Test Person", line: "1 Test Street", city: "San Francisco", zip: "94110", country: "US", tel: "4155550123" }],
+    ["save a card, then use it", "/card", { ccname: "Test Person", cc: "4111111111111111", exp: "12/2031", cvc: "123" }],
+  ];
+  for (const [name, path, values] of cases) await steadily(report, await watch(name, () => fill(path, values)), start);
+  // Arc Engine's status issue: quitting after a save offer took more than 15 s in its tests. Those tests leave Arc's
+  // prompt unanswered, and Arc's own engine is just as slow there; this is what a person does.
+  // Arc shows these offers as sheets, and AppKit cancelled Quit while one was open (ArcModInstallSheetQuitFix).
+  await start();
+  const page = await openTab(`${site.url}/login`);
+  await page.send("Runtime.evaluate", { expression: typing({ user: "someone else", pass: "a new password 456" }), userGesture: true });
+  await Bun.sleep(2500);
+  page.close();
+  const offered = (await windows()).some((window) => window.sheet || window.attached || /Sheet/.test(window.class));
+  const began = Date.now();
+  const quitInTime = await quit();
+  const took = Date.now() - began;
+  await start();
+  report(await watch("Quit works while a save offer is showing", async () => {
+    if (!offered) return "no save offer was showing";
+    return quitInTime ? undefined : `ArcMod was still open ${Math.round(took / 1000)} s after Quit`;
+  }));
+} };
+
+// Arc's own menu bar. Left out: items that quit, change the Mac's settings or other apps, or leave the test app.
+const menuBarSkips = /Quit|Hide|Services|Default Browser|Import|Log Out|Sign Out|Speech|Dictation|Emoji|AutoFill|Update|Uninstall|Install|Move to Applications|Empty|Writing Tools|Force|Enter Full Screen|Move & Resize|Full.?Screen Tile|^Help|^Window > (Move|Remove|Fill|Center)|Feedback|Contact|Record/i;
+const menuBar: Group = { name: "menu bar", run: async (site, report) => {
+  await start();
+  const items = ((await probe({ do: "menuBar" }, 20))?.items ?? []) as readonly MenuItem[];
+  const paths = [...new Set(items.map((item) => item.path))].filter((path) => !menuBarSkips.test(path));
+  for (const path of paths) {
+    // The item before may have closed the window.
+    if ((await windows()).every((window) => window.class !== "Arc.BrowserWindow")) await start({ keepData: true });
+    const result = await watch(`menu bar: ${path}`, async () => {
+      const page = await openTab(`${site.url}/next`).catch(() => undefined);
+      await probe({ do: "focus" });
+      const answer = await probe({ do: "press", item: path }, 8);
+      await Bun.sleep(700);
+      // These two open a dialog, with Arc's engine too.
+      const wrong = /> (Print|Cast)/.test(path) ? await menuResult("", path.replace(/^.*> /, ""), site) : await unexpectedWindow();
+      await probe({ do: "dismiss" });
+      page?.close();
+      return answer === undefined ? "no answer while the item ran" : wrong;
+    });
+    report(result);
+    if (result.outcome !== "pass" || /> (Print|Cast)/.test(path)) await start();
+  }
+} };
+
+// Left out: feedback. It only works inside Chrome's feedback dialog, and reports an error in a Chrome tab too.
+const builtInPages = ["settings", "settings/autofill", "settings/passwords", "settings/privacy", "settings/clearBrowserData", "settings/content", "settings/content/all", "settings/appearance", "settings/search", "settings/searchEngines",
+  "settings/performance", "settings/languages", "settings/downloads", "settings/accessibility", "settings/system", "settings/reset", "settings/help", "extensions", "extensions/shortcuts", "downloads", "history", "bookmarks", "flags", "version", "gpu",
+  "inspect", "net-internals", "net-export", "password-manager/passwords", "password-manager/settings", "print", "policy", "management", "media-internals", "webrtc-internals", "apps", "app-settings", "newtab", "new-tab-page", "side-panel-customize-chrome",
+  "components", "crashes", "credits", "discards", "dino", "histograms", "indexeddb-internals", "interstitials", "local-state", "process-internals", "profile-internals", "safe-browsing", "serviceworker-internals", "signin-internals", "site-engagement", "sync-internals", "system",
+  "tab-search.top-chrome", "translate-internals", "usb-internals", "web-app-internals", "whats-new", "welcome", "profile-picker", "bookmarks-side-panel.top-chrome", "read-later.top-chrome", "customize-chrome-side-panel.top-chrome"];
+const builtIn: Group = { name: "built-in pages", run: async (_site, report) => {
+  await start();
+  for (const path of builtInPages) {
+    const result = await watch(`chrome://${path}`, async () => {
+      await tell(`tell front window to make new tab with properties {URL:"chrome://${path}"}`);
+      await Bun.sleep(1400);
+      const target = (await targets()).findLast((candidate) => /^(chrome|arc):/.test(candidate.url));
+      if (target !== undefined) {
+        // Press every button a person can see, except the ones that restart or delete. Chromium trusts its own pages:
+        // pressing a hidden button, such as a sign-in offer while signed out, quits Chrome too.
+        const page = await attach(target.webSocketDebuggerUrl);
+        await page.send("Runtime.evaluate", { userGesture: true, expression: `(()=>{const all=[];const w=r=>{for(const e of r.querySelectorAll('*')){if(/^(CR-BUTTON|BUTTON|CR-ICON-BUTTON|CR-LINK-ROW|CR-TOGGLE)$/.test(e.tagName))all.push(e);if(e.shadowRoot)w(e.shadowRoot)}};w(document);
+          for(const e of all.slice(0,60)){if(e.disabled||!e.checkVisibility({opacityProperty:true,visibilityProperty:true})||!e.getClientRects().length)continue;if(/relaunch|restart|reset|delete|clear|remove|crash|import|default/i.test((e.textContent||'')+(e.ariaLabel||'')+e.id))continue;try{e.click()}catch{}}})()` });
+        await Bun.sleep(1200);
+        page.close();
+      }
+      await probe({ do: "dismiss" });
+      // Its Inspect buttons open DevTools for a service worker, which has no tab, in a Chrome window, as in Chrome.
+      const wrong = path === "serviceworker-internals" ? await unexpectedWindow((window) => window.title === "DevTools") : await unexpectedWindow();
+      for (const open of (await targets()).filter((candidate) => /^(chrome|arc|devtools):/.test(candidate.url))) await closeTab(open);
+      return wrong;
+    });
+    report(result);
+    if (result.outcome !== "pass") await start();
+  }
+} };
+
+// Arc shows Chrome's built-in pages as arc://, and its own buttons open them that way. Chromium only knows chrome://, so
+// the engine has to turn one into the other. Page addresses from the page protocol stay chrome://; the one Arc gets is
+// what AppleScript gives.
+const shownAddress = async (wanted: (address: string) => boolean): Promise<string> => {
+  const last = { address: "" };
+  await waitFor(async () => {
+    last.address = await tell("get URL of active tab of front window");
+    return wanted(last.address) ? true : undefined;
+  }, 4);
+  return last.address;
+};
+const closeBuiltIn = async (): Promise<void> => {
+  for (const open of (await targets()).filter((candidate) => /^(chrome|arc|devtools|about|view-source):/.test(candidate.url))) await closeTab(open);
+};
+type Opened = { readonly page: string; readonly title: string; readonly address: string };
+const openBuiltIn = async (address: string): Promise<Opened> => {
+  const before = new Set((await targets()).map((target) => target.id));
+  await tell(`tell front window to make new tab with properties {URL:"${address}"}`);
+  // The page that loaded, whatever it is called; Chromium's error pages are chrome-error://.
+  const read = async (): Promise<Omit<Opened, "address"> | undefined> => {
+    const target = (await targets()).findLast((candidate) => candidate.type === "page" && !before.has(candidate.id));
+    if (target === undefined) return undefined;
+    const page = await attach(target.webSocketDebuggerUrl);
+    const found = await page.evaluate("document.readyState==='complete'&&document.body?.childElementCount?[location.href,document.title]:null");
+    page.close();
+    return Array.isArray(found) ? { page: String(found[0]), title: String(found[1]) } : undefined;
+  };
+  const loaded = await waitFor(read, 6);
+  // Some pages move on to another address once their script runs.
+  await Bun.sleep(700);
+  const settled = await read() ?? loaded ?? { page: "nothing", title: "" };
+  const shown = await shownAddress((url) => url.startsWith("arc://"));
+  await probe({ do: "dismiss" });
+  await closeBuiltIn();
+  return { ...settled, address: shown };
+};
+// These must have content, so the comparison below can't pass because both addresses fail.
+const mainPages = ["settings", "settings/searchEngines", "settings/help", "extensions", "password-manager/passwords", "history", "downloads", "bookmarks", "flags", "version"];
+// Ways a web page can try to open TO. SITE/go sends the browser on to another address.
+const waysIn: readonly (readonly [string, string])[] = [
+  ["a link", "link(TO).click()"], ["a link to a new tab", "{const a=link(TO);a.target='_blank';a.click()}"], ["a link opened in the background", "link(TO).dispatchEvent(new MouseEvent('click',{metaKey:true,bubbles:true,cancelable:true}))"],
+  ["location", "location=TO"], ["window.open", "String(open(TO))"], ["a new window it then moves", "{const w=open('about:blank');w.location=TO}"], ["a form", "{const f=add('form');f.action=TO;f.submit()}"], ["meta refresh", "{const m=add('meta');m.httpEquiv='refresh';m.content='0;url='+TO}"],
+  ["a frame", "{add('iframe').src=TO}"], ["a frame it then moves", "{const f=add('iframe');f.contentWindow.location=TO}"], ["fetch", "fetch(TO).then(()=>'read it',String)"], ["fetch without CORS", "fetch(TO,{mode:'no-cors'}).then(()=>'read it',String)"],
+  ["an image", "new Promise(r=>{const i=new Image();i.onload=()=>r('read it');i.onerror=()=>r('refused');i.src=TO})"], ["a script", "new Promise(r=>{const s=document.createElement('script');s.onload=()=>r('read it');s.onerror=()=>r('refused');s.src=TO;document.body.append(s)})"],
+  ["a redirect", "location=GO"], ["a redirect in a frame", "{add('iframe').src=GO}"], ["a redirect in a new tab", "{open(GO)}"], ["a redirect in fetch", "fetch(GO).then(()=>'read it',String)"],
+];
+const framesOf = (tree: unknown): readonly string[] => !isRecord(tree) ? [] : [
+  ...(isRecord(tree.frame) ? [String(tree.frame.url)] : []), ...(Array.isArray(tree.childFrames) ? tree.childFrames.flatMap(framesOf) : [])];
+// What happened when a web page tried to open an address: its answer, what Chromium logged, and every page and frame there is.
+const attempt = async (site: Site, code: string, address: string): Promise<{ readonly answer: string; readonly logged: readonly string[]; readonly pages: readonly string[] }> => {
+  const page = await openTab(`${site.url}/next`);
+  await page.send("Log.enable");
+  const text = code.replaceAll("TO", JSON.stringify(address)).replaceAll("GO", JSON.stringify(`${site.url}/go?to=${encodeURIComponent(address)}`));
+  const answer = await page.evaluate(`(()=>{const add=n=>document.body.appendChild(document.createElement(n));const link=u=>{const a=add('a');a.href=u;return a};return eval(${JSON.stringify(text)})})()`);
+  await Bun.sleep(1500);
+  await probe({ do: "dismiss" });
+  const logged = page.logged().filter((line) => !line.includes("favicon"));
+  page.close();
+  const open = (await targets()).filter((target) => target.type === "page" || target.type === "other" || target.type === "iframe");
+  const pages: string[] = [];
+  for (const target of open) {
+    const seen = await attach(target.webSocketDebuggerUrl).catch(() => undefined);
+    if (seen === undefined) continue;
+    pages.push(...framesOf((await seen.send("Page.getFrameTree")).frameTree));
+    seen.close();
+  }
+  for (const target of open) if (target.id === page.target.id || target.url.includes("/go?") || /^(chrome|arc|chrome-error|about):/.test(target.url)) await closeTab(target);
+  // Tabs opened by a test have a number of their own.
+  return { answer: String(answer), logged: logged.toSorted(), pages: pages.map((url) => url.replace(/[?&]t\d+$/, "")).toSorted() };
+};
+const arcAddresses: Group = { name: "arc:// addresses", run: async (site, report) => {
+  await start();
+  for (const path of builtInPages) {
+    const seen = { empty: false };
+    // Undefined when both show the same page. Tried twice, because some pages change their title or address as they load.
+    const differs = async (): Promise<string | undefined> => {
+      const [typed, arc] = [await openBuiltIn(`chrome://${path}`), await openBuiltIn(`arc://${path}`)];
+      seen.empty = !typed.page.startsWith("chrome://");
+      if (arc.page !== typed.page || arc.title !== typed.title) return `arc:// shows ${arc.page} "${arc.title}" and chrome:// shows ${typed.page} "${typed.title}"`;
+      if (seen.empty) return mainPages.includes(path) ? `neither address shows the page, but ${typed.page}` : undefined;
+      // Arc may have no address for an odd page, such as an empty new tab, but it's never told chrome://.
+      const wrong = [typed, arc].find((opened) => mainPages.includes(path) ? !opened.address.startsWith("arc://") : opened.address.startsWith("chrome:"));
+      return wrong === undefined ? undefined : `Arc is told the address is ${wrong.address === "" ? "empty" : wrong.address}`;
+    };
+    const result = await watch(`arc://${path}`, async () => await differs() === undefined ? undefined : await differs());
+    report(result.outcome === "pass" && seen.empty ? { ...result, detail: "no page there with chrome:// either, so this only shows that both do the same" } : result);
+    if (result.outcome !== "pass") await start();
+  }
+  await start();
+  await steadily(report, await watch("back, forward and reload with arc:// pages", async () => {
+    const page = await openTab("arc://version");
+    const at = async (step: string, content: string, address: string): Promise<string | undefined> => {
+      const there = await waitFor(async () => String(await page.evaluate("document.readyState==='complete'&&document.body?.childElementCount?location.href:''")).startsWith(content) ? true : undefined, 8);
+      if (there === undefined) return `${step}: the page is ${String(await page.evaluate("location.href"))}, not ${content}`;
+      const shown = await shownAddress((url) => url.startsWith(address));
+      return shown.startsWith(address) ? undefined : `${step}: Arc is told the address is ${shown}, not ${address}`;
+    };
+    const go = (to: string) => async (): Promise<unknown> => await tell(`set URL of active tab of front window to "${to}"`);
+    const press = (command: string) => async (): Promise<unknown> => await tell(`tell front window to tell active tab to ${command}`);
+    const [version, web, credits] = [["chrome://version", "arc://version"], [`${site.url}/next`, `${site.url}/next`], ["chrome://credits", "arc://credits"]] as const;
+    const steps: readonly (readonly [string, () => Promise<unknown>, readonly [string, string]])[] = [
+      ["open", async () => undefined, version], ["reload", press("reload"), version], ["go to a web page", go(`${site.url}/next`), web], ["go to a chrome:// page", go("chrome://credits"), credits],
+      ["back", press("go back"), web], ["back again", press("go back"), version], ["reload after going back", press("reload"), version], ["forward", press("go forward"), web], ["forward again", press("go forward"), credits],
+    ];
+    for (const [step, act, [content, address]] of steps) {
+      // A mark on the old page shows whether a reload really happened.
+      await page.evaluate("window.old=1");
+      await act();
+      if (step.startsWith("reload") && await waitFor(async () => await page.evaluate("window.old===undefined") === true ? true : undefined, 8) === undefined) return `${step}: nothing was loaded again`;
+      const wrong = await at(step, content, address);
+      if (wrong !== undefined) return wrong;
+    }
+    page.close();
+    await closeTab(page.target);
+    return await unexpectedWindow();
+  }), start);
+  await steadily(report, await watch("an extension can open arc:// where it can open chrome://", async () => {
+    const background = await worker();
+    const create = async (address: string): Promise<string> => String(await background.evaluate(`chrome.tabs.create({url:${JSON.stringify(address)}}).then(()=>'opened',String)`));
+    const opened = await create("arc://version");
+    const there = await waitFor(async () => (await targets()).some((target) => target.url.startsWith("chrome://version")) ? true : undefined, 6);
+    // An address that quits the browser. Chrome never lets an extension open it.
+    const [chromeQuit, arcQuit] = [await create("chrome://quit"), await create("arc://quit")];
+    background.close();
+    await closeBuiltIn();
+    if (opened !== "opened" || there === undefined) return `arc://version: ${opened}, and the page ${there === undefined ? "didn't come" : "came"}`;
+    if (chromeQuit === "opened") return "chrome://quit wasn't refused, so this checked nothing";
+    return arcQuit === chromeQuit.replaceAll("chrome://", "arc://") || arcQuit === chromeQuit ? undefined : `chrome://quit: ${chromeQuit}; arc://quit: ${arcQuit}`;
+  }), start);
+  // Chrome shows an empty page for the source of an address it doesn't know. That's fine here too, but it has to survive it.
+  await steadily(report, await watch("the source of an arc:// page doesn't crash", async () => {
+    for (const address of ["view-source:arc://version", "view-source:arc://settings/help", "view-source:arc://", "view-source:view-source:arc://version"]) {
+      await tell(`tell front window to make new tab with properties {URL:"${address}"}`);
+      await Bun.sleep(1200);
+      await tell("tell front window to tell active tab to reload");
+      await Bun.sleep(700);
+      await probe({ do: "dismiss" });
+    }
+    const page = await openTab(`${site.url}/next`);
+    await page.evaluate("void(location='view-source:arc://version')");
+    await Bun.sleep(700);
+    const here = String(await page.evaluate("location.href"));
+    page.close();
+    await closeTab(page.target);
+    await closeBuiltIn();
+    return here.startsWith(site.url) ? await unexpectedWindow() : `a web page went to ${here}`;
+  }), start);
+  for (const [name, code] of waysIn) {
+    await steadily(report, await watch(`a web page can't open arc:// with ${name}`, async () => {
+      // Refused the same way, with the same message. An address Chromium doesn't know is offered to other apps instead.
+      // Opening or reading the page fails at once; a message that came late gets a second try.
+      const compare = async (again: boolean): Promise<string | undefined> => {
+        const [chrome, arc] = [await attempt(site, code, "chrome://version/"), await attempt(site, code, "arc://version/")];
+        const reached = [chrome, arc].flatMap((tried) => tried.pages).find((url) => /^(chrome|arc):\/\/version/.test(url));
+        if (reached !== undefined) return `it opened ${reached}`;
+        if ([chrome, arc].some((tried) => tried.answer === "read it")) return "it could read the page";
+        const [wanted, got] = [JSON.stringify(chrome), JSON.stringify(arc).replaceAll(/\barc\b/g, "chrome")];
+        return wanted === got ? undefined : again ? await compare(false) : `chrome:// gives ${wanted}, arc:// gives ${got}`;
+      };
+      return await compare(true);
+    }), start);
+  }
+  await start({ restore: true });
+  (await openTab("arc://version")).close();
+  const quitInTime = await quit();
+  await start({ keepData: true, restore: true });
+  report(await watch("an arc:// tab comes back after a restart", async () => {
+    if (!quitInTime) return "it didn't quit";
+    const target = await waitFor(async () => (await targets()).find((candidate) => candidate.url.startsWith("chrome://version")), 8);
+    if (target === undefined) return "the page didn't come back";
+    const shown = await shownAddress((url) => url.startsWith("arc://version"));
+    return shown.startsWith("arc://version") ? undefined : `Arc is told the address is ${shown}`;
+  }));
+} };
+
+const extensionCalls: readonly (readonly [string, string])[] = [
+ 
+  ["resize a window", "chrome.windows.getCurrent().then(w=>chrome.windows.update(w.id,{width:1000,state:'normal',drawAttention:true}))"], ["full-screen a window that isn't there", "chrome.windows.update(99999,{state:'fullscreen'})"],
+  ["open a tab without an address", "chrome.tabs.create({})"], ["count blocked requests on and off", "chrome.declarativeNetRequest.setExtensionActionOptions({displayActionCountAsBadgeText:true}).then(()=>chrome.declarativeNetRequest.setExtensionActionOptions({displayActionCountAsBadgeText:false}))"],
+  ["close every tab, then use the window", "chrome.tabs.query({}).then(t=>chrome.tabs.remove(t.map(x=>x.id))).then(()=>chrome.declarativeNetRequest.setExtensionActionOptions({displayActionCountAsBadgeText:true})).then(()=>chrome.declarativeNetRequest.setExtensionActionOptions({displayActionCountAsBadgeText:false})).then(()=>chrome.action.openPopup())"],
+  ["open a tab", "chrome.tabs.create({url:SITE+'/next'})"], ["open a background tab", "chrome.tabs.create({url:SITE+'/next',active:false})"], ["duplicate a tab", "tab().then(t=>chrome.tabs.duplicate(t.id))"], ["move a tab", "tab().then(t=>chrome.tabs.move(t.id,{index:0}))"],
+  ["pin a tab", "tab().then(t=>chrome.tabs.update(t.id,{pinned:true}))"], ["mute a tab", "tab().then(t=>chrome.tabs.update(t.id,{muted:true}))"], ["select a tab", "tab().then(t=>chrome.tabs.update(t.id,{active:true,highlighted:true}))"],
+  ["discard a tab", "chrome.tabs.query({active:false}).then(t=>chrome.tabs.discard(t[0]?.id))"], ["group tabs", "tab().then(t=>chrome.tabs.group({tabIds:[t.id]})).then(g=>chrome.tabGroups.update(g,{title:'g',collapsed:true}))"],
+  ["zoom a tab", "tab().then(t=>chrome.tabs.setZoom(t.id,1.5))"], ["screenshot a tab", "chrome.tabs.captureVisibleTab()"], ["go back", "chrome.tabs.goBack()"], ["record a tab", "tab().then(t=>chrome.tabCapture.getMediaStreamId({targetTabId:t.id}))"],
+  ["choose what to share", "new Promise(r=>{chrome.desktopCapture.chooseDesktopMedia(['screen','window','tab'],r);setTimeout(r,900)})"], ["open its button pop-up", "chrome.action.openPopup()"], ["set a badge", "chrome.action.setBadgeText({text:'5'})"],
+  ["open a side panel", "chrome.windows.getCurrent().then(w=>chrome.sidePanel.open({windowId:w.id}))"], ["ask for more permissions", "chrome.permissions.request({permissions:['history']})"], ["notify", "chrome.notifications.create({type:'basic',iconUrl:'i.png',title:'t',message:'m'})"],
+  ["sign in with Google", "chrome.identity.getAuthToken({interactive:true})"], ["attach a debugger", "tab().then(t=>chrome.debugger.attach({tabId:t.id},'1.3'))"],
+  ["download", "chrome.downloads.download({url:SITE+'/file.zip'})"], ["download with a save window", "chrome.downloads.download({url:SITE+'/file.zip',saveAs:true})"], ["accept a risky download", "chrome.downloads.search({}).then(d=>chrome.downloads.acceptDanger(d[0].id))"],
+  ["show downloads", "chrome.downloads.showDefaultFolder&&0"], ["restore a closed tab", "chrome.sessions.restore()"], ["bookmark", "chrome.bookmarks.create({title:'b',url:SITE})"], ["search history", "chrome.history.search({text:''})"], ["search", "chrome.search.query({text:'hello',disposition:'NEW_TAB'})"],
+  ["add a menu item", "chrome.contextMenus.create({id:'x'+Date.now(),title:'From the extension',contexts:['all']})"], ["open its options", "chrome.runtime.openOptionsPage()"], ["run a script in a tab", "tab().then(t=>chrome.scripting.executeScript({target:{tabId:t.id},func:()=>1}))"],
+  ["open a hidden page", "chrome.offscreen.createDocument({url:'p.html',reasons:['CLIPBOARD'],justification:'t'})"], ["reading list", "chrome.readingList.addEntry({url:SITE+'/next',title:'t',hasBeenRead:false})"], ["close a tab", "tab().then(t=>chrome.tabs.remove(t.id))"],
+  ["close a window", "chrome.windows.getAll().then(w=>chrome.windows.remove(w.at(-1).id))"], ["turn itself off and on", "chrome.management.setEnabled(chrome.runtime.id,false)"], ["reload itself", "chrome.runtime.reload()"], ["uninstall itself", "chrome.management.uninstallSelf({showConfirmDialog:true})"],
+];
+// Windows that extensions open or change, and what has to be on screen afterwards. GREEN is a plain green page. A normal
+// window is Arc's own; a pop-up and a web sign-in are Chrome's, because they have a size and no sidebar.
+const popUp = async (width: number): Promise<string | undefined> => {
+  const strangers = chromeWindows(await windows());
+  if (strangers.length !== 1 || Math.abs((strangers[0]?.width ?? 0) - width) > 40) return `expected one ${width} points wide pop-up, not ${JSON.stringify(strangers.map((window) => [window.class, window.width, window.height]))}`;
+  return await greenIn(strangers[0]?.class ?? "", 0.5) ? undefined : "the pop-up doesn't show the page";
+};
+const secondWindow = async (): Promise<string | undefined> =>
+  await browserWindows() !== 2 ? `there are ${await browserWindows()} Arc windows, not 2` : await greenIn("Arc.BrowserWindow", 0.5) ? await unexpectedWindow() : "the new window doesn't show the page";
+const frontWindowShowsOld = async (): Promise<string | undefined> => {
+  const wrong = await secondWindow();
+  const green = (await shows("20c060")).filter((seen) => seen.window === "Arc.BrowserWindow" && seen.part > 0.5).length;
+  return wrong ?? (green === 1 ? undefined : `${green} windows show the page, not 1`);
+};
+const extensionWindows: readonly (readonly [string, string, (answer: string) => Promise<string | undefined>])[] = [
+  ["show a tab it opens", "chrome.tabs.create({url:GREEN}).then(()=>0)", async (answer) => answer !== "0" ? `the extension got ${answer}` : await greenIn("Arc.BrowserWindow", 0.5) ? await unexpectedWindow() : "the window doesn't show the new tab"],
+  ["keep a background tab behind", "chrome.tabs.create({url:GREEN,active:false}).then(()=>0)", async (answer) => answer !== "0" ? `the extension got ${answer}` : (await shows("20c060")).some((seen) => seen.part > 0.2) ? "the window shows the background tab" : await unexpectedWindow()],
+  ["switch to another tab", "chrome.tabs.create({url:GREEN,active:false}).then(t=>wait(1500).then(()=>chrome.tabs.update(t.id,{active:true}))).then(t=>t.active)", async (answer) => answer !== "true" ? `the extension got ${answer}` : await greenIn("Arc.BrowserWindow", 0.5) ? await unexpectedWindow() : "the window still shows the old tab"],
+  ["close the tab in front", "chrome.tabs.create({url:SITE+'/color/c02040'}).then(t=>chrome.tabs.create({url:GREEN}).then(()=>wait(1500)).then(()=>chrome.tabs.query({active:true,currentWindow:true})).then(a=>chrome.tabs.remove(a[0].id))).then(()=>0)", async (answer) => answer !== "0" ? `the extension got ${answer}` : (await shows("20c060")).some((seen) => seen.part > 0.2) ? "the window still shows the closed tab" : await unexpectedWindow()],
+  // Chromium unloads background tabs when memory is short. The tab has to come back, and Reload has to act on it.
+  ["come back to a tab that was unloaded to save memory", "chrome.tabs.create({url:GREEN,active:false}).then(t=>wait(1500).then(()=>chrome.tabs.discard(t.id))).then(t=>wait(1500).then(()=>chrome.tabs.update(t.id,{active:true})).then(()=>wait(1500)).then(()=>t.discarded))", async (answer) => {
+    if (answer !== "true") return `the extension got ${answer}`;
+    if (!await greenIn("Arc.BrowserWindow", 0.5)) return "the tab is blank";
+    await probe({ do: "press", item: "View > Refresh the Page" });
+    await Bun.sleep(2000);
+    const url = await tell("get URL of active tab of front window");
+    return !url.includes("/color/20c060") ? `after a reload the tab shows ${url === "" ? "no address" : url}` : await greenIn("Arc.BrowserWindow", 0.5) ? await unexpectedWindow() : "blank after a reload";
+  }],
+  ["open a window", "chrome.windows.create({url:GREEN}).then(w=>[w.type,w.incognito,w.tabs.length])", async (answer) => answer === '["normal",false,1]' ? await frontWindowShowsOld() : `the extension got ${answer}`],
+  ["open a window of some size", "chrome.windows.create({url:GREEN,width:900,height:620}).then(w=>[w.width,w.height])", async (answer) => answer === "[900,620]" ? await secondWindow() : `the extension got ${answer}`],
+  ["open a window with two pages", "chrome.windows.create({url:[GREEN,SITE+'/next']}).then(w=>w.tabs.length)", async (answer) => answer === "2" ? await secondWindow() : `the extension got ${answer}`],
+  ["open a window behind this one", "chrome.windows.create({url:GREEN,focused:false}).then(w=>w.type)", async (answer) => answer === '"normal"' ? await secondWindow() : `the extension got ${answer}`],
+  ["open an empty window", "chrome.windows.create().then(w=>w.type)", async (answer) => answer !== '"normal"' ? `the extension got ${answer}` : await browserWindows() === 2 ? await unexpectedWindow() : "no second Arc window"],
+  ["open a private window", "chrome.windows.create({incognito:true,url:GREEN}).then(()=>0)", async (answer) => answer === "0" ? await frontWindowShowsOld() : `the extension got ${answer}`],
+  ["move a tab to a new window", "chrome.tabs.create({url:GREEN}).then(t=>wait(1500).then(()=>chrome.windows.create({tabId:t.id})).then(w=>wait(600).then(()=>chrome.tabs.query({windowId:w.id}))).then(x=>x.map(y=>y.id===t.id)))", async (answer) => answer === "[true]" ? await frontWindowShowsOld() : `the extension got ${answer}`],
+  ["move a tab to another window", "chrome.tabs.create({url:GREEN}).then(t=>wait(1500).then(()=>chrome.windows.create({url:SITE+'/next'})).then(w=>wait(1500).then(()=>chrome.tabs.move(t.id,{windowId:w.id,index:-1}))).then(()=>chrome.tabs.update(t.id,{active:true}))).then(()=>0)", async (answer) => answer === "0" ? await frontWindowShowsOld() : `the extension got ${answer}`],
+  // The app answers a window's last page going away by opening another one, while the page is still moving.
+  ["move the only tab of a window to another", "chrome.windows.getCurrent().then(old=>chrome.windows.create({url:GREEN}).then(w=>wait(1500).then(()=>chrome.tabs.query({windowId:w.id}))).then(t=>chrome.tabs.move(t[0].id,{windowId:old.id,index:-1})).then(t=>wait(600).then(()=>chrome.tabs.update(t.id,{active:true}))).then(t=>t.windowId===old.id))", async (answer) =>
+    answer !== "true" ? `the extension got ${answer}` : await greenIn("Arc.BrowserWindow", 0.5) ? await unexpectedWindow() : "the window doesn't show the page"],
+  ["move the only tab of a window to a new one", "chrome.windows.create({url:GREEN}).then(w=>wait(1500).then(()=>chrome.tabs.query({windowId:w.id}))).then(t=>chrome.windows.create({tabId:t[0].id}).then(w=>wait(600).then(()=>chrome.tabs.get(t[0].id)).then(x=>x.windowId===w.id)))", async (answer) =>
+    answer !== "true" ? `the extension got ${answer}` : await greenIn("Arc.BrowserWindow", 0.5) ? await unexpectedWindow() : "the new window doesn't show the page"],
+  ["move a pop-up's page to an Arc window", "chrome.windows.create({url:GREEN,type:'popup',width:400,height:400}).then(w=>wait(1500).then(()=>chrome.tabs.query({windowId:w.id}))).then(t=>chrome.windows.create({tabId:t[0].id})).then(w=>w.type)", async (answer) =>
+    answer === '"normal"' ? await frontWindowShowsOld() : `the extension got ${answer}`],
+  // With nothing open, the installer has no page to show its question on.
+  ["open a downloaded extension without any tabs", "chrome.tabs.query({}).then(t=>chrome.tabs.remove(t.map(x=>x.id))).then(()=>wait(800)).then(()=>chrome.downloads.download({url:SITE+'/broken.crx'})).then(()=>wait(1500)).then(()=>chrome.downloads.search({})).then(d=>d.length)", async (answer) => {
+    await probe({ do: "dismiss" });
+    return answer === "1" ? undefined : `the extension got ${answer}`;
+  }],
+  ["open a window, then close it", "chrome.windows.create({url:GREEN}).then(w=>wait(1000).then(()=>chrome.windows.remove(w.id))).then(()=>0)", async (answer) => answer !== "0" ? `the extension got ${answer}` : await browserWindows() === 1 ? await unexpectedWindow() : "the window is still there"],
+  ["open a pop-up window", "chrome.windows.create({url:GREEN,type:'popup',width:400,height:400}).then(w=>w.type)", async (answer) => answer === '"popup"' ? await popUp(400) : `the extension got ${answer}`],
+  ["web sign-in", "(chrome.identity.launchWebAuthFlow({url:GREEN,interactive:true}).catch(String),wait(1500))", async () => {
+    // The window and its page can take a few seconds when the Mac is busy.
+    const shown = await waitFor(async () => {
+      const strangers = chromeWindows(await windows());
+      return strangers.length === 1 && await greenIn(strangers[0]?.class ?? "", 0.5) ? true : undefined;
+    }, 8);
+    return shown === true ? undefined : "no sign-in window showing the page";
+  }],
+];
+const extensionFolder = (): string => {
+  const folder = join(tmpdir(), "arcmod-live-extension");
+  mkdirSync(folder, { recursive: true });
+  const manifest = { manifest_version: 3, name: "ArcMod live test", version: "1.0", action: { default_popup: "p.html" }, options_page: "p.html", side_panel: { default_path: "p.html" }, background: { service_worker: "w.js" }, oauth2: { client_id: "1.apps.googleusercontent.com", scopes: ["email"] },
+    permissions: ["tabs", "tabGroups", "tabCapture", "desktopCapture", "sidePanel", "notifications", "identity", "debugger", "downloads", "downloads.open", "sessions", "bookmarks", "search", "contextMenus", "scripting", "offscreen", "readingList", "management", "activeTab", "storage", "declarativeNetRequest", "nativeMessaging"], optional_permissions: ["history"], host_permissions: ["<all_urls>"] };
+  writeFileSync(join(folder, "manifest.json"), JSON.stringify(manifest));
+  writeFileSync(join(folder, "w.js"), "const tab=()=>chrome.tabs.query({active:true}).then(t=>t[0]);");
+  writeFileSync(join(folder, "p.html"), "<title>extension page</title><p>extension page</p>");
+  writeFileSync(join(folder, "i.png"), png);
+  return folder;
+};
+const worker = async (): Promise<Page> => {
+  const browser = await browserPage();
+  const loaded = await browser.send("Extensions.loadUnpacked", { path: extensionFolder() });
+  browser.close();
+  // Loading it again replaces its worker, and the old one stays in the list for a moment. macOS runs an extension at the
+  // priority of Spotlight's indexing, so on a busy Mac an answer can take several seconds longer (2026-12-22).
+  const page = await waitFor(async () => {
+    const target = (await targets()).find((candidate) => candidate.type === "service_worker" && candidate.url.includes(String(loaded.id)));
+    return target === undefined ? undefined : await attach(target.webSocketDebuggerUrl, 20_000).catch(() => undefined);
+  }, 8);
+  if (page === undefined) throw new Error(`the test extension didn't load: ${JSON.stringify(loaded)}`);
+  return page;
+};
+// What the extension answers, or why it didn't: an extension that never answers mustn't look like one that did its job.
+// `extra`: how long that took beyond the waits in `code`, in ms.
+const ask = async (background: Page, code: string): Promise<{ readonly answer: string; readonly extra: number }> => {
+  const planned = [...code.matchAll(/wait\((\d+)\)/g)].reduce((sum, wait) => sum + Number(wait[1]), 0);
+  const began = Date.now();
+  const reply = await background.send("Runtime.evaluate", { userGesture: true, awaitPromise: true, returnByValue: true,
+    expression: `(()=>{const wait=ms=>new Promise(r=>setTimeout(r,ms));return Promise.resolve().then(()=>${code}).then(v=>JSON.stringify(v)).catch(String)})()` });
+  const extra = Math.max(0, Date.now() - began - planned);
+  const answer = isRecord(reply.result) && reply.result.value !== undefined ? String(reply.result.value) : `no answer (${JSON.stringify(reply.error ?? reply.exceptionDetails ?? reply.result ?? "nothing came back")})`;
+  return { answer, extra };
+};
+// What Chromium changes by itself while a tab is open has to reach the app, and mustn't take away what it already has.
+const tabState: Group = { name: "what a tab shows", run: async (site, report) => {
+  const red = 100; // an icon in the sidebar has about 900 pixels
+  const answers: number[] = [];
+  const askExtension = async (code: string): Promise<string> => {
+    const background = await worker();
+    const { answer, extra } = await ask(background, code);
+    background.close();
+    answers.push(extra);
+    return answer;
+  };
+  await start();
+  report(await watch("an icon stays when downloading it again fails", async () => {
+    // Another server, so it can go away like a network does.
+    const icons = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(redIcon, { headers: { "content-type": "image/png", "cache-control": "no-store" } }) });
+    try {
+      (await openTab(`${site.url}/with-icon?at=${encodeURIComponent(`http://127.0.0.1:${icons.port}/red.png`)}`)).close();
+      if (await waitFor(async () => await pixels("ff0000") > red ? true : undefined, 8) !== true) return "the icon never showed";
+    } finally {
+      await icons.stop(true);
+    }
+    for (const turn of ["first", "second"]) {
+      await probe({ do: "press", item: "View > Refresh the Page" });
+      await Bun.sleep(2500);
+      if (await pixels("ff0000") <= red) return `the icon is gone after the ${turn} reload`;
+    }
+    return undefined;
+  }));
+  await start();
+  report({ ...await watch("a tab that an extension moves keeps its icon", async () => {
+    (await openTab(`${site.url}/pinned`)).close();
+    if (await waitFor(async () => await pixels("ff0000") > red ? true : undefined, 8) !== true) return "the icon never showed";
+    await probe({ do: "icons" });
+    await askExtension("chrome.tabs.query({active:true}).then(t=>chrome.windows.create({tabId:t[0].id})).then(()=>0)");
+    await Bun.sleep(2500);
+    return await pixels("ff0000") > red ? await unexpectedWindow() : "the icon is gone";
+  }), answers: answers.splice(0) });
+  await start();
+  // Arc Engine's status issue: Archive Tab once did nothing after a tab that was in the background was selected.
+  report(await watch("Archive Tab closes a tab you switched back to", async () => {
+    const first = await openTab(`${site.url}/color/2040c0?archive`);
+    first.close();
+    (await openTab(`${site.url}/color/20c040`)).close();
+    await fetch(`http://127.0.0.1:${port}/json/activate/${first.target.id}`, { signal: AbortSignal.timeout(6000) });
+    if (await waitFor(async () => await onScreen("2040c0", 0.5) ? true : undefined, 8) === undefined) return "the first tab didn't come back on screen";
+    const archive = ((await probe({ do: "menuBar" }, 20))?.items as readonly MenuItem[] | undefined ?? []).find((item) => item.path.endsWith("> Archive Tab"));
+    if (archive === undefined) return "there is no Archive Tab item";
+    await probe({ do: "focus" });
+    await probe({ do: "press", item: archive.path });
+    const gone = await waitFor(async () => (await targets()).some((target) => target.id === first.target.id) ? undefined : true, 8);
+    return gone ? undefined : "the tab is still open";
+  }));
+  await start();
+  report({ ...await watch("the app hears about a new zoom level", async () => {
+    (await openTab(`${site.url}/next`)).close();
+    await Bun.sleep(1000);
+    await probe({ do: "icons" });
+    const answer = await askExtension("chrome.tabs.query({active:true}).then(t=>chrome.tabs.setZoom(t[0].id,1.5)).then(()=>0)");
+    await Bun.sleep(1000);
+    const seen = (await probe({ do: "icons" }))?.icons;
+    return JSON.stringify(seen ?? []).includes('"zoom":1.5') ? undefined : `it heard ${JSON.stringify(seen)} (the extension got ${answer})`;
+  }), answers: answers.splice(0) });
+} };
+const extensions: Group = { name: "extensions", run: async (site, report) => {
+  for (const [name, code, check] of extensionWindows) {
+    await start();
+    const answers: number[] = [];
+    const result = await watch(`extension: ${name}`, async () => {
+      const page = await openTab(`${site.url}/next`);
+      const background = await worker();
+      const text = code.replaceAll("SITE", JSON.stringify(site.url)).replaceAll("GREEN", JSON.stringify(`${site.url}/color/20c060`));
+      const { answer, extra } = await ask(background, text);
+      answers.push(extra);
+      await Bun.sleep(1000);
+      background.close();
+      page.close();
+      return await check(answer);
+    });
+    report({ ...result, answers });
+  }
+  await start();
+  report(await watch("extension: inspecting its service worker opens DevTools", async () => {
+    // chrome://extensions does this from its "service worker" link.
+    const background = await worker();
+    const id = String(await background.evaluate("chrome.runtime.id"));
+    background.close();
+    const page = await openTab("chrome://extensions");
+    await Bun.sleep(1000);
+    const answer = await page.evaluate(`chrome.developerPrivate.openDevTools({extensionId:${JSON.stringify(id)},renderProcessId:-1,renderViewId:-1,isServiceWorker:true,incognito:false}).then(()=>'ok',String)`);
+    page.close();
+    const tools = await waitFor(async () => (await targets()).find((candidate) => candidate.url.startsWith("devtools://")), 8);
+    // The window comes once DevTools has loaded, a moment after its page.
+    const shown = tools !== undefined && await waitFor(async () => chromeWindows(await windows()).some((window) => window.title === "DevTools") ? true : undefined, 8) === true;
+    await closeTab(page.target);
+    return answer !== "ok" ? `chrome://extensions got ${String(answer)}` : tools === undefined ? "no DevTools opened" : shown ? undefined : "DevTools opened but no window shows it";
+  }));
+  await start();
+  report(await watch("extension: a page in its pop-up window can show confirm()", async () => {
+    // Arc's app never sees pages in a Chrome-drawn window, so Chromium has to show the dialog there.
+    const url = `${site.url}/color/20c060?confirm`;
+    const background = await worker();
+    await background.evaluate(`chrome.windows.create({url:${JSON.stringify(url)},type:'popup',width:400,height:400}).then(()=>0)`);
+    background.close();
+    const target = await waitFor(async () => (await targets()).find((candidate) => candidate.url === url), 8);
+    if (target === undefined) return "the pop-up window's page never opened";
+    const page = await attach(target.webSocketDebuggerUrl);
+    const asked = page.send("Runtime.evaluate", { expression: "(()=>{const t=Date.now();confirm('sure?');return Date.now()-t})()", userGesture: true }).then(() => "returned");
+    const outcome = await Promise.race([asked, Bun.sleep(1500).then(() => "waiting")]);
+    if (outcome === "waiting") await page.send("Page.handleJavaScriptDialog", { accept: false }).catch(() => undefined);
+    page.close();
+    await probe({ do: "dismiss" });
+    return outcome === "waiting" ? undefined : "confirm() returned at once, so no dialog was shown";
+  }));
+  await start();
+  report(await watch("extension: a desktop helper macOS stops at launch isn't started again", async () => {
+    // Apple's iCloud Passwords helper only lets the browsers Apple lists start it, and macOS kills it as a re-signed ArcMod
+    // starts it. This helper kills itself the same way, at once, and notes each start.
+    const folder = join(tmpdir(), "arcmod-live-host");
+    mkdirSync(folder, { recursive: true });
+    const starts = join(folder, "starts");
+    rmSync(starts, { force: true });
+    writeFileSync(join(folder, "host.sh"), `#!/bin/sh\necho started >> '${starts}'\nkill -9 $$\n`, { mode: 0o755 });
+    const background = await worker();
+    const id = String(await background.evaluate("chrome.runtime.id"));
+    mkdirSync(join(userData, "NativeMessagingHosts"), { recursive: true });
+    writeFileSync(join(userData, "NativeMessagingHosts", "com.arcmod.live_refused.json"), JSON.stringify({ name: "com.arcmod.live_refused", description: "test", path: join(folder, "host.sh"), type: "stdio", allowed_origins: [`chrome-extension://${id}/`] }));
+    const answer = String(await background.evaluate(`(async()=>{const out=[];for(let i=0;i<4;i++){out.push(await new Promise(r=>{const p=chrome.runtime.connectNative('com.arcmod.live_refused');p.onDisconnect.addListener(()=>r(chrome.runtime.lastError?.message??'none'))}));await new Promise(r=>setTimeout(r,500))}return JSON.stringify(out)})()`));
+    background.close();
+    const count = existsSync(starts) ? readFileSync(starts, "utf8").split("\n").filter(Boolean).length : 0;
+    if (!answer.startsWith("[")) return `the extension got ${answer}`;
+    return count === 1 ? undefined : `the helper was started ${count} times (the extension got ${answer})`;
+  }));
+  await start();
+  // Chromium turns Manifest V2 off from 139 on; Arc's extensions, such as uBlock Origin, still use it. Ones Chromium
+  // already turned off in a profile come back on at the next start (ManifestV2Handler::CheckDisabledExtensions). A
+  // restart can't be checked here: an extension loaded through DevTools lasts one session, like --load-extension.
+  report(await watch("extension: a Manifest V2 extension loads and runs on pages", async () => {
+    const folder = join(tmpdir(), "arcmod-live-mv2");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "manifest.json"), JSON.stringify({ manifest_version: 2, name: "ArcMod live MV2", version: "1.0", background: { scripts: ["b.js"], persistent: false },
+      content_scripts: [{ matches: ["<all_urls>"], js: ["c.js"], run_at: "document_start" }] }));
+    writeFileSync(join(folder, "b.js"), "");
+    writeFileSync(join(folder, "c.js"), "document.documentElement.dataset.arcmodMv2 = 'ran';");
+    const browser = await browserPage();
+    const loaded: unknown = await browser.send("Extensions.loadUnpacked", { path: folder }).catch((error: unknown) => String(error));
+    browser.close();
+    if (typeof loaded !== "object" || loaded === null || !("id" in loaded)) return `it didn't load: ${JSON.stringify(loaded)}`;
+    const page = await openTab(`${site.url}/next`);
+    const ran = await waitFor(async () => await page.evaluate("document.documentElement.dataset.arcmodMv2 ?? ''") === "ran" ? true : undefined, 5);
+    await closeTab(page.target);
+    return ran === true ? undefined : "its content script didn't run";
+  }));
+  await start();
+  for (const [name, code] of extensionCalls) {
+    const result = await watch(`extension: ${name}`, async () => {
+      const page = await openTab(`${site.url}/next`);
+      const background = await worker();
+      await background.send("Runtime.evaluate", { expression: `Promise.resolve().then(()=>${code.replaceAll("SITE", JSON.stringify(site.url))}).catch(String)`, userGesture: true, awaitPromise: false });
+      await Bun.sleep(1400);
+      await probe({ do: "dismiss" });
+      background.close();
+      page.close();
+      return await unexpectedWindow();
+    });
+    report(result);
+    if (result.outcome !== "pass" || /window|off and on|reload itself|uninstall|share|pop-up|panel/.test(name)) await start();
+  }
+} };
+
+const pageClick = async (page: Page): Promise<void> => {
+  for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x: 60, y: 60, button: "left", clickCount: 1 });
+};
+// Waits until a color fills at least this much of one window.
+const onScreen = async (color: string, part: number, window = "Arc."): Promise<boolean> =>
+  await waitFor(async () => (await shows(color)).some((seen) => seen.window.includes(window) && seen.part >= part) ? true : undefined, 8) === true;
+
+// These look at the pixels of the window, because a page that Chromium calls "visible" can still be blank.
+const screens: Group = { name: "links, windows and video", run: async (site, report) => {
+  const other = site.url.replace("127.0.0.1", "localhost");
+  const links: readonly (readonly [string, string, number])[] = [["opens in Peek", `${other}/color/20c040`, 0.2]];
+  for (const [name, to, part] of links) {
+    await pinEverywhere(`${site.url}/color/2040c0?to=${encodeURIComponent(to)}`);
+    await steadily(report, await watch(`link in a pinned tab to another site ${name}`, async () => {
+      await tell("tell front window to tell tab 1 to select");
+      const target = await waitFor(async () => (await targets()).find((candidate) => candidate.url.includes("/color/2040c0")), 10);
+      if (target === undefined || !await onScreen("2040c0", 0.3)) return "the pinned tab isn't on screen";
+      const page = await attach(target.webSocketDebuggerUrl);
+      await pageClick(page);
+      page.close();
+      return await onScreen("20c040", part) ? await unexpectedWindow() : "the linked page isn't on screen";
+    }), start);
+  }
+  await start();
+  const opening: readonly (readonly [string, (to: string) => string])[] = [
+    ["link to a new tab", () => "a.target='_blank'"],
+    ["pop-up window", (to) => `a.removeAttribute('href');a.onclick=()=>window.open('${to}','p','width=420,height=320')`],
+    ["link in the same tab", () => "0"],
+  ];
+  for (const [name, prepare] of opening) {
+    await steadily(report, await watch(name, async () => {
+      const to = `${site.url}/color/20c040`;
+      const page = await openTab(`${site.url}/color/2040c0?to=${encodeURIComponent(to)}`);
+      if (!await onScreen("2040c0", 0.3)) return "the first page isn't on screen";
+      await page.evaluate(prepare(to));
+      await pageClick(page);
+      page.close();
+      const wrong = await onScreen("20c040", 0.15) ? await unexpectedWindow() : "the linked page isn't on screen";
+      for (const target of (await targets()).filter((candidate) => candidate.url.includes("/color/"))) await closeTab(target);
+      return wrong;
+    }), start);
+  }
+  await steadily(report, await watch("Cmd-Option-click on a link opens it and keeps the page", async () => {
+    // Chromium 159 calls this its own split view. Arc's engine asked the app about it as a background tab.
+    const to = `${site.url}/color/20c040?split`;
+    const page = await openTab(`${site.url}/color/2040c0?to=${encodeURIComponent(to)}`);
+    if (!await onScreen("2040c0", 0.3)) return "the first page isn't on screen";
+    for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x: 60, y: 60, button: "left", clickCount: 1, modifiers: 5 });
+    page.close();
+    const opened = await waitFor(async () => (await targets()).find((candidate) => candidate.url === to), 6);
+    const kept = (await targets()).some((candidate) => candidate.id === page.target.id && candidate.url.includes("/color/2040c0"));
+    for (const target of (await targets()).filter((candidate) => candidate.url.includes("/color/"))) await closeTab(target);
+    return opened === undefined ? "the link didn't open" : kept ? await unexpectedWindow() : "the link replaced the page";
+  }), start);
+  await steadily(report, await watch("a crashed page comes back after a reload", async () => {
+    const page = await openTab(`${site.url}/color/c02060`);
+    if (!await onScreen("c02060", 0.3)) return "the page isn't on screen";
+    void page.send("Page.crash");
+    await Bun.sleep(2000);
+    page.close();
+    if ((await shows("c02060")).some((seen) => seen.part >= 0.3)) return "the crashed page is still on screen";
+    await tell("tell front window to tell active tab to reload");
+    const back = await onScreen("c02060", 0.3);
+    await closeTab(page.target);
+    return back ? undefined : "blank after the reload";
+  }), start);
+  await steadily(report, await watch("a WebGL page keeps its picture while its tab is hidden", async () => {
+    const page = await openTab(`${site.url}/webgl`);
+    if (!await onScreen("70c020", 0.3)) return "the page never showed its picture";
+    const cover = await openTab(`${site.url}/color/c02060`);
+    if (!await onScreen("c02060", 0.3)) return "the other tab didn't open over it";
+    await Bun.sleep(5000);
+    await tell('tell front window to tell (first tab whose URL contains "/webgl") to select');
+    const back = await onScreen("70c020", 0.3);
+    const [hidden, lost] = [await page.evaluate("window.hidden"), await page.evaluate("window.lost")];
+    page.close();
+    cover.close();
+    for (const target of [cover.target, page.target]) await closeTab(target);
+    return hidden !== 1 ? `the page was hidden ${String(hidden)} times` : lost !== 0 ? "the page lost its WebGL context" : back ? undefined : "the picture is gone";
+  }), start);
+  await steadily(report, await watch("full-screen video", async () => {
+    const page = await openTab(`${site.url}/film`);
+    await pageClick(page);
+    await page.evaluate("v.play()");
+    const asked = await page.evaluate("Promise.race([v.requestFullscreen().then(()=>'entered',String),new Promise(r=>setTimeout(()=>r('no answer'),4000))])");
+    const filled = asked === "entered" && await onScreen("e02080", 0.5);
+    const full = (await windows()).some((window) => window.fullScreen);
+    await page.evaluate("document.exitFullscreen().catch(()=>0)");
+    const left = await waitFor(async () => (await windows()).some((window) => window.fullScreen) ? undefined : true, 8);
+    page.close();
+    await closeTab(page.target);
+    return asked !== "entered" ? `the page was told: ${String(asked)}` : !full ? "the window isn't full screen" : !filled ? "the video doesn't fill the screen" : left === undefined ? "the window stayed full screen" : undefined;
+  }), start);
+  // Netflix and Spotify play in Safari's engine over the tab (mods/local/SafariStreaming.m). The test page stands in for them.
+  await start({ settings: { ArcModStreamingTestSite: true } });
+  report(await watch("Netflix and Spotify open in Safari's engine inside the tab, and leave it for other sites", async () => {
+    const safari = async (): Promise<boolean> => ((await probe({ do: "views", match: "WKWebView" }))?.views as { width: number; height: number }[] | undefined ?? [])
+      .some((view) => view.width > 300 && view.height > 300);
+    const away = encodeURIComponent(`http://localhost:${new URL(site.url).port}/color/20c040`);
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/color/20c0a0?stream&safari=a020c0&to=${away}"}`);
+    if (await waitFor(async () => await safari() ? true : undefined, 15) === undefined) return "no Safari view over the tab";
+    // Safari's engine gets its own color, so this sees which engine is on top.
+    if (!await onScreen("a020c0", 0.5)) return "the Safari view isn't on top of the tab";
+    await probe({ do: "webkit", script: "document.getElementById('a').click()" });
+    if (await waitFor(async () => await safari() ? undefined : true, 10) === undefined) return "the Safari view stayed after a link to another site";
+    if (!await onScreen("20c040", 0.5)) return "the other site doesn't show after the link";
+    await tell(`set URL of active tab of front window to "${site.url}/color/20c0a0?stream&safari=a020c0"`);
+    if (await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 15) === undefined) return "the Safari view didn't come back for the site";
+    await tell(`set URL of active tab of front window to "${site.url}/color/20c040"`);
+    if (await waitFor(async () => await safari() ? undefined : true, 10) === undefined) return "the Safari view stayed after the tab went to another site";
+    return await onScreen("20c040", 0.5) ? undefined : "the other site doesn't show after the Safari view left";
+  }));
+  await start();
+  const offer = async (seconds: number): Promise<Window | undefined> =>
+    await waitFor(async () => (await windows()).find((window) => /Alert|Sheet/.test(window.class) && window.title === ""), seconds);
+  const drm = async (mode: string, path = "drm"): Promise<string | undefined> => {
+    const page = await openTab(`${site.url}/${path}?mode=${mode}`);
+    const outcome = await waitFor(async () => { const now = await page.evaluate("window.outcome"); return typeof now === "string" ? now : undefined; }, 10);
+    page.close();
+    return outcome === "done" ? undefined : `the ${mode} page didn't finish: ${outcome ?? "no answer"}`;
+  };
+  report(await watch("protected media that plays, is skipped or isn't used by a player gets no offer of Safari's engine", async () => {
+    for (const mode of ["plays", "skip", "unused", "qualities"]) {
+      const broken = await drm(mode);
+      if (broken !== undefined) return broken;
+      if (await offer(5) !== undefined) return `the ${mode} page was offered Safari's engine`;
+    }
+    const embed = await drm("refuse", "embed");
+    if (embed !== undefined) return embed;
+    return await offer(8) === undefined ? undefined : "a page was offered Safari's engine because an embed from another site failed";
+  }));
+  report(await watch("a site whose protected media is refused is offered Safari's engine, and joins the list", async () => {
+    const broken = await drm("refuse");
+    if (broken !== undefined) return broken;
+    if (await offer(8) === undefined) return "no offer after the license was refused";
+    const pressed = await probe({ do: "button", window: "", title: "Use Safari's Engine" });
+    if (pressed?.pressed !== true && pressed?.pressed !== 1) return "the offer has no Use Safari's Engine button";
+    if (!await onScreen("a020c0", 0.5)) return "the page isn't in Safari's engine after accepting";
+    const sites = output(["defaults", "read", bundleId, "ArcModSafariStreamingSites"]);
+    return sites.includes("127.0.0.1") ? undefined : `the site wasn't added to the list: ${sites.replace(/\s+/g, " ")}`;
+  }));
+  await start();
+  report(await watch("a site whose player gives up on its licenses is offered Safari's engine", async () =>
+    await drm("leave") ?? (await offer(8) === undefined ? "no offer after three licenses never came" : undefined)));
+  await start({ settings: { ArcModStreamingTestService: true } });
+  report(await watch("a streaming service that gets no license moves to Safari's engine by itself, signed in", async () => {
+    safariCookies.last = "";
+    const broken = await drm("silent");
+    if (broken !== undefined) return broken;
+    if (await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 25) === undefined) return "the page didn't move to Safari's engine";
+    if (await offer(1) !== undefined) return "it asked, although the site is a known service";
+    if (!output(["defaults", "read", bundleId, "ArcModSafariStreamingSites"]).includes("127.0.0.1")) return "the service isn't on the list";
+    return safariCookies.last.includes("session=chromium") && safariCookies.last.includes("kept=yes") ? undefined : `Safari's engine sent these cookies: "${safariCookies.last}"`;
+  }));
+  await start({ settings: { ArcModStreamingTestService: true } });
+  report(await watch("a streaming service that has played before asks, and doesn't move by itself", async () => {
+    const broken = await drm("plays") ?? await drm("later");
+    if (broken !== undefined) return broken;
+    if (await offer(8) === undefined) return "no offer";
+    return output(["defaults", "read", bundleId, "ArcModSafariStreamingSites"]).includes("127.0.0.1") ? "it moved without asking" : undefined;
+  }));
+  await start();
+  // DRM video (Netflix, Spotify and others) needs Chromium's Widevine module, which only Google-branded builds have
+  // unless the engine is built with enable_widevine. Chromium downloads the module itself; the build has to list it.
+  await steadily(report, await watch("protected video: the Widevine module is part of the engine", async () => {
+    const page = await openTab("chrome://components");
+    const listed = await waitFor(async () => String(await page.evaluate("document.body.innerText")).includes("Widevine Content Decryption Module") ? true : undefined, 8);
+    page.close();
+    await closeTab(page.target);
+    return listed === true ? undefined : "chrome://components doesn't list the Widevine module, so DRM video can't play";
+  }), start);
+  await steadily(report, await watch("picture in picture", async () => {
+    const page = await openTab(`${site.url}/film`);
+    await pageClick(page);
+    const asked = await page.evaluate("v.play().then(()=>v.requestPictureInPicture()).then(()=>'entered',String)");
+    const picture = await waitFor(async () => (await shows("e02080")).find((seen) => !seen.window.includes("Arc.BrowserWindow") && seen.part >= 0.6), 8);
+    await page.evaluate("document.exitPictureInPicture().catch(()=>0)");
+    page.close();
+    await closeTab(page.target);
+    return asked !== "entered" ? `the page was told: ${String(asked)}` : picture === undefined ? "no window is filled with the video" : undefined;
+  }), start);
+  await steadily(report, await watch("Little Arc, then move the page to the sidebar", async () => {
+    openFromOutside(`${site.url}/color/20c0c0`);
+    if (!await onScreen("20c0c0", 0.4, "LittleBrowserWindow")) return "Little Arc doesn't show the page";
+    const sent = await probe({ do: "send", window: "Arc.LittleBrowserWindow", command: "openInCurrentSpace:" });
+    if (sent?.sent !== true && sent?.sent !== 1) return "Little Arc has no \"open in space\" command";
+    return await onScreen("20c0c0", 0.3, "Arc.BrowserWindow") ? undefined : "the page isn't in the main window";
+  }), start);
+  await start();
+  await steadily(report, await watch("close the last window, then click the Dock icon", async () => {
+    await tell("close front window");
+    await Bun.sleep(4000);
+    if ((await windows()).some((window) => window.class === "Arc.BrowserWindow")) return "the window didn't close";
+    await tell("reopen");
+    const back = await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? true : undefined, 8);
+    return back === true ? undefined : "no window opened";
+  }), start);
+} };
+
+// What has to survive quitting and opening the app again. The restart itself happens before `watch`, which takes a new
+// process for a crash.
+const restarts: Group = { name: "restarts", run: async (site, report) => {
+  const restart = async (): Promise<string | undefined> => {
+    if (!await quit()) return "it didn't quit";
+    return await start({ keepData: true, restore: true }).then(() => undefined, (error: unknown) => `it didn't start again: ${String(error)}`);
+  };
+  // A new install offers the import once (test builds only when asked; their Import button does nothing).
+  const offers = async (): Promise<Window | undefined> => (await windows()).find((window) => /Alert/.test(window.class) && window.title === "");
+  await start({ restore: true, settings: { ArcModOfferImportInTests: true } });
+  report(await watch("a new install offers the import from Arc", async () => {
+    if (await waitFor(offers, 70) === undefined) return "no import offer on the first launch";
+    const pressed = await probe({ do: "button", window: "", title: "Not Now" });
+    if (pressed?.pressed !== true && pressed?.pressed !== 1) return "the offer has no Not Now button";
+    return await waitFor(async () => await offers() === undefined ? true : undefined, 5) === undefined ? "the offer stayed open after Not Now" : undefined;
+  }));
+  const offerRestart = await restart();
+  await Bun.sleep(8000);
+  report(await watch("the import offer doesn't come back on the next launch", async () =>
+    offerRestart ?? (await offers() === undefined ? undefined : "the offer came back on the second launch")));
+  // With `restore` off, macOS doesn't save the window either.
+  await start({ restore: true });
+  (await openTab(`${site.url}/color/20c040`)).close();
+  const broken = await restart();
+  report(await watch("the open tab comes back after a restart, and reloads", async () => {
+    if (broken !== undefined) return broken;
+    if (!await onScreen("20c040", 0.5)) return "the tab isn't on screen after the restart";
+    for (const turn of ["first", "second"]) {
+      await probe({ do: "press", item: "View > Refresh the Page" });
+      await Bun.sleep(1500);
+      if (!(await tell("get URL of active tab of front window")).includes("/color/20c040")) return `no address after the ${turn} reload`;
+      if (!await onScreen("20c040", 0.5)) return `blank after the ${turn} reload`;
+    }
+    return await unexpectedWindow();
+  }));
+  // Remote values that Arc saved long ago had these on in the everyday app. Test builds have no saved values, so they
+  // never saw the empty tab. ArcMod has to turn them off again when it starts.
+  await start({ restore: true });
+  (await openTab(`${site.url}/color/20c040`)).close();
+  const quitWithFlags = await quit();
+  overrideFlags("use-session-restoration=true|use-session-restoration-writer=true");
+  const brokenWithFlags = quitWithFlags
+    ? await start({ keepData: true, restore: true }).then(() => undefined, (error: unknown) => `it didn't start again: ${String(error)}`)
+    : "it didn't quit";
+  report(await watch("the open tab comes back when Arc's session restoration flags were on", async () =>
+    brokenWithFlags ?? (await onScreen("20c040", 0.5) ? undefined : "the open tab is empty after the restart")));
+  await pinEverywhere(`${site.url}/pinned`, { spread: true, restore: true });
+  for (const tab of [1, 2, 3, 4, 5, 6]) {
+    await tell(`tell front window to tell tab ${tab} to select`);
+    await Bun.sleep(1500);
+  }
+  const before = await pixels("ff0000");
+  const brokenAgain = await restart();
+  report(await watch("pinned tabs and favorites keep their icons after a restart", async () => {
+    if (brokenAgain !== undefined) return brokenAgain;
+    if (before < 1000) return `the icons weren't there before the restart (${before} red pixels)`;
+    await Bun.sleep(2000);
+    const after = await pixels("ff0000");
+    return after > before * 0.8 ? undefined : `${Math.round(100 * after / before)}% of the icons are left`;
+  }));
+} };
+
+
+// The command bar suggests the most visited sites. Arc fetches them (AppAction.indexSearchClient) when its network
+// process connects, only for a signed-in user; ArcMod always does, without Arc's 1 s delay, which held back restoring
+// windows (tools/patch-local-mode.ts). The probe sees Arc ask the engine for them, and what it got.
+const mostVisited: Group = { name: "most visited sites", run: async (site, report) => {
+  await start({ restore: true });
+  for (const turn of [1, 2, 3]) (await openTab(`${site.url}/color/a0a0${String(turn).padStart(2, "0")}?zebrafish`)).close();
+  const page = await openTab(`${site.url}/color/20c040`);
+  for (const turn of [1, 2, 3]) {
+    await page.evaluate(`location='/color/20c040?visit${turn}'`);
+    await Bun.sleep(800);
+  }
+  page.close();
+  const quitInTime = await quit();
+  const broken = quitInTime ? await start({ keepData: true, restore: true }).then(() => undefined, (error: unknown) => `it didn't start again: ${String(error)}`) : "it didn't quit";
+  report(await watch("Arc gets the most visited sites without an account, and restores windows as usual", async () => {
+    if (broken !== undefined) return broken;
+    if (!await onScreen("20c040", 0.5)) return "the open tab isn't on screen after the restart";
+    const reply = await waitFor(async () => {
+      const found = await probe({ do: "topSites" });
+      return typeof found?.calls === "number" && found.calls > 0 && typeof found.sites === "number" && found.sites >= 0 ? found : undefined;
+    }, 20);
+    if (reply === undefined) return "Arc never asked the engine for them";
+    return Number(reply.sites) > 0 ? undefined : "the engine had none";
+  }));
+} };
+
+// AppleScript's execute javascript: Arc never ran the script on Arc Engine (the engine reported every live page as
+// crashed), and ArcMod runs it only when "Let apps run JavaScript in tabs" is on.
+const appleScript: Group = { name: "AppleScript", run: async (site, report) => {
+  const run = async (javascript: string): Promise<Readonly<Record<string, unknown>> | undefined> => {
+    await probe({ do: "executeJavascript", javascript });
+    return await waitFor(async () => {
+      const reply = await probe({ do: "executeJavascript" });
+      return reply?.done === true ? reply : undefined;
+    }, 40);
+  };
+  await start({ settings: { ArcModAppleScriptJavaScript: true } });
+  report(await watch("execute javascript runs in the tab and answers", async () => {
+    (await openTab(`${site.url}/color/2080c0`)).close();
+    const reply = await run("document.title + '-' + (6 * 7)");
+    if (reply === undefined) return "no answer within 40 s";
+    return String(reply.value).includes("2080c0-42") ? undefined : `it answered ${JSON.stringify(reply)}`;
+  }));
+  await start();
+  report(await watch("execute javascript is refused while the setting is off", async () => {
+    (await openTab(`${site.url}/color/2080c0`)).close();
+    const reply = await run("document.title");
+    if (reply === undefined) return "no answer within 40 s";
+    return String(reply.error).includes("is off") && !String(reply.value).includes("2080c0") ? undefined : `it answered ${JSON.stringify(reply)}`;
+  }));
+  report(await watch("a javascript: address set from AppleScript is refused while the setting is off", async () => {
+    const page = await openTab(`${site.url}/color/2080c0`);
+    const reply = await probe({ do: "script", source: `tell application id "${bundleId}" to set URL of active tab of front window to "javascript:document.title='changed'"` }, 8);
+    await Bun.sleep(1500);
+    const title = await page.evaluate("document.title");
+    page.close();
+    if (title === "changed") return "the script ran in the page";
+    return String(reply?.error).includes("is off") ? undefined : `AppleScript answered ${JSON.stringify(reply)}`;
+  }));
+} };
+
+// Agents drive pages by their DevTools target (ArcMod's agent tools and Playwright), not by whichever tab you have
+// selected. Computer Use on Arc's window followed your selection instead (notes/computer-use-concurrency-2026-10-25.md).
+// These check an agent's page stays its own while you use the browser: same URL in two tabs, and Little Arc.
+const agentPages: Group = { name: "agent pages while you browse", run: async (site, report) => {
+  const field = "<input id=f>";
+  const typeInto = async (page: Page, text: string): Promise<void> => {
+    await page.evaluate("document.getElementById('f').focus()");
+    await page.send("Input.insertText", { text });
+  };
+  await start();
+  report(await watch("an agent types into its own tab while you look at another with the same URL", async () => {
+    const agent = await openTab(`${site.url}/form?same`);
+    await agent.evaluate(`document.body.innerHTML=${JSON.stringify(field)}`);
+    const yours = await openTab(`${site.url}/form?same`);
+    await yours.evaluate(`document.body.innerHTML=${JSON.stringify(field)}`);
+    await typeInto(agent, "from the agent");
+    const [agentValue, yourValue, yourState] = [await agent.evaluate("document.getElementById('f').value"), await yours.evaluate("document.getElementById('f').value"), await yours.evaluate("document.visibilityState")];
+    agent.close();
+    yours.close();
+    if (agentValue !== "from the agent") return `the agent's page has "${String(agentValue)}"`;
+    if (yourValue !== "") return `your tab got "${String(yourValue)}"`;
+    return yourState === "visible" ? undefined : "your tab stopped being the one on screen";
+  }));
+  await start();
+  report(await watch("an agent drives a page in Little Arc while you use the main window", async () => {
+    openFromOutside(`${site.url}/form?little`);
+    const target = await waitFor(async () => (await targets()).find((candidate) => candidate.url.endsWith("?little")), 10);
+    if (target === undefined) return "Little Arc's page never appeared";
+    const agent = await attach(target.webSocketDebuggerUrl);
+    await agent.evaluate(`document.body.innerHTML=${JSON.stringify(field)}`);
+    const yours = await openTab(`${site.url}/form?main`);
+    await yours.evaluate(`document.body.innerHTML=${JSON.stringify(field)}`);
+    await typeInto(agent, "in little arc");
+    const [agentValue, yourValue] = [await agent.evaluate("document.getElementById('f').value"), await yours.evaluate("document.getElementById('f').value")];
+    agent.close();
+    yours.close();
+    if (agentValue !== "in little arc") return `Little Arc's page has "${String(agentValue)}"`;
+    return yourValue === "" ? undefined : `your tab got "${String(yourValue)}"`;
+  }));
+} };
+
+// Developer tools that attach to the browser you already have open, such as chrome-devtools-mcp --autoConnect. After
+// "Allow remote debugging" is on in chrome://inspect, Chrome writes the port to DevToolsActivePort and asks before
+// each connection. ArcMod has to show that question, and the agent has to see the tabs once it's allowed.
+const developerTools: Group = { name: "developer tools", run: async (site, report) => {
+  await start();
+  await quit();
+  const state = join(userData, "Local State");
+  const portFile = join(userData, "DevToolsActivePort");
+  const saved: unknown = JSON.parse(readFileSync(state, "utf8"));
+  writeFileSync(state, JSON.stringify({ ...(typeof saved === "object" && saved !== null ? saved : {}), devtools: { remote_debugging: { "user-enabled": true } } }));
+  rmSync(portFile, { force: true });
+  const started = await start({ keepData: true, debuggingPort: false }).then(() => undefined, (error: unknown) => `it didn't start: ${String(error)}`);
+  report(await watch("an agent can connect once remote debugging is allowed in chrome://inspect", async () => {
+    if (started !== undefined) return started;
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/color/20c040?agent"}`);
+    const written = await waitFor(() => existsSync(portFile) ? readFileSync(portFile, "utf8").split("\n") : undefined, 10);
+    if (written === undefined) return "no DevToolsActivePort was written";
+    const [portNumber, path] = written;
+    const socket = new WebSocket(`ws://127.0.0.1:${portNumber}${path}`);
+    const reply = new Promise<string>((resolve) => {
+      socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: "Target.getTargets" }));
+      socket.onmessage = (message) => resolve(String(message.data));
+      socket.onclose = () => resolve("closed");
+    });
+    try {
+      const title = "Allow remote debugging?";
+      if (await waitFor(async () => (await windows()).some((window) => window.title === title) ? true : undefined, 8) === undefined) return "no question asked before the connection";
+      // Chrome's dialogs ignore a press that comes right after they open, so press until the button is gone.
+      const allowed = await waitFor(async () => {
+        const pressed = await probe({ do: "button", window: title, title: "Allow" });
+        if (pressed?.pressed !== true) return true;
+        await Bun.sleep(700);
+        return undefined;
+      }, 8);
+      if (allowed === undefined) return "Allow didn't close the question";
+      const answer = await Promise.race([reply, Bun.sleep(8000).then(() => "no answer")]);
+      // A locked screen stops the closing animation, so the question is only checked when the screen shows windows.
+      const closed = await waitFor(async () => (await windows()).some((window) => window.title === title) ? undefined : true, 5);
+      const seen = ((await probe({ do: "look" }))?.windows ?? []) as readonly { readonly colors: readonly string[] }[];
+      const locked = seen.length > 0 && seen.every((window) => window.colors.every((color) => color === "000000"));
+      if (closed === undefined && !locked) return "the question stayed on screen after Allow";
+      if (!answer.includes("targetInfos")) return `the connection got ${answer.slice(0, 120)}`;
+      return answer.includes("/color/20c040?agent") ? undefined : "the agent didn't see the open tab";
+    } finally { socket.close(); }
+  }));
+  await start();
+} };
+
+// Edit > Copy (and with it Command-C) belongs to whoever answers copyAction: in the window with the keyboard. Browser
+// windows and Settings do; in every other window it's the app, which refused it without an account. The probe gives the app
+// a pasteboard of its own, so the real one never changes.
+const copying: Group = { name: "Edit > Copy", run: async (site, report) => {
+  const copyFrom = async (window: string, type: "page" | "text", expected: string): Promise<string | undefined> => {
+    const ready = await waitFor(async () => { const focus = await probe({ do: "focus", window, type }); return focus?.focused === true || focus?.focused === 1 ? focus : undefined; }, 5);
+    if (ready === undefined) return `the check can't put the keyboard in "${window}"`;
+    const place = `${String(ready.window)}, ${String(ready.copy)} answers`;
+    await probe({ do: "clipboard" });
+    const pressed = (await probe({ do: "press", item: "Edit > Copy" }))?.pressed;
+    if (pressed !== true && pressed !== 1) return `it's greyed out (${place})`;
+    const copied = await waitFor(async () => { const text = (await probe({ do: "clipboard" }))?.text; return typeof text === "string" && text !== "" ? text : undefined; }, 3);
+    return copied?.trim() === expected ? undefined : `it copied ${copied === undefined ? "nothing" : `"${copied.slice(0, 60)}"`} (${place})`;
+  };
+  // Selects text in a page the way a person would leave it: in a field that has the page's focus.
+  const select = async (page: Page, words: string): Promise<unknown> => await page.evaluate(`(()=>{const field=document.createElement('textarea');field.value=${JSON.stringify(words)};document.body.append(field);field.focus();field.select();return document.activeElement===field})()`);
+  await start();
+  await steadily(report, await watch("Edit > Copy in a browser window", async () => {
+    const page = await openTab(`${site.url}/next`);
+    await select(page, "browser words");
+    page.close();
+    return await copyFrom("Arc.BrowserWindow", "page", "browser words");
+  }), async () => {});
+  await start();
+  await steadily(report, await watch("Edit > Copy in Developer Tools in its own window", async () => {
+    const background = await worker();
+    const id = String(await background.evaluate("chrome.runtime.id"));
+    background.close();
+    const page = await openTab("chrome://extensions");
+    await Bun.sleep(1000);
+    await page.evaluate(`chrome.developerPrivate.openDevTools({extensionId:${JSON.stringify(id)},renderProcessId:-1,renderViewId:-1,isServiceWorker:true,incognito:false}).then(()=>'ok',String)`);
+    page.close();
+    const target = await waitFor(async () => (await targets()).find((candidate) => candidate.url.startsWith("devtools://")), 8);
+    if (target === undefined || await waitFor(async () => (await windows()).some((window) => window.title === "DevTools") ? true : undefined, 8) === undefined) return "no Developer Tools window opened";
+    const tools = await attach(target.webSocketDebuggerUrl);
+    await select(tools, "tools words");
+    tools.close();
+    return await copyFrom("DevTools", "page", "tools words");
+  }), async () => {});
+  await start();
+  await steadily(report, await watch("Edit > Copy in a question with a text field", async () => {
+    const page = await openTab(`${site.url}/next`);
+    await page.send("Runtime.evaluate", { expression: "setTimeout(()=>prompt('name?','question words'))", userGesture: true });
+    const wrong = await copyFrom("question", "text", "question words");
+    await probe({ do: "dismiss" });
+    page.close();
+    return wrong;
+  }), async () => {});
+  await start();
+  await steadily(report, await watch("Edit > Copy in Little Arc", async () => {
+    openFromOutside(`${site.url}/color/20c0c0?little`);
+    if (!await onScreen("20c0c0", 0.4, "LittleBrowserWindow")) return "Little Arc doesn't show the page";
+    const target = (await targets()).find((candidate) => candidate.url.includes("?little"));
+    if (target === undefined) return "Little Arc's page isn't there";
+    const page = await attach(target.webSocketDebuggerUrl);
+    await select(page, "little words");
+    page.close();
+    return await copyFrom("Arc.LittleBrowserWindow", "page", "little words");
+  }), async () => {});
+  await start();
+} };
+
+// Things Arc does only for a signed-in user, although they need no account. ArcMod turns them on (tools/patch-local-mode.ts).
+const withoutAccount: Group = { name: "Arc without an account", run: async (site, report) => {
+  const menu = async (): Promise<readonly MenuItem[]> => ((await probe({ do: "menuBar" }))?.items ?? []) as readonly MenuItem[];
+  await start();
+  report(await watch("Set as Default Browser can be chosen", async () => {
+    const item = (await menu()).find((candidate) => /Default Browser/.test(candidate.path));
+    return item === undefined ? "the item isn't in the menu" : item.enabled ? undefined : "it's greyed out";
+  }));
+  report(await watch("clicking the Dock icon with a window open opens no other", async () => {
+    const count = async (): Promise<number> => (await windows()).filter((window) => window.class === "Arc.BrowserWindow").length;
+    const before = await count();
+    await tell("reopen");
+    await Bun.sleep(1500);
+    const after = await count();
+    return after === before ? undefined : `${before} windows became ${after}`;
+  }));
+  // Right-clicking the Dock icon: Arc builds that menu itself, with its own names for the two commands.
+  const windowsBecome = async (count: number): Promise<boolean> => await waitFor(async () => await browserWindows() === count ? true : undefined, 8) === true;
+  const closeAll = async (): Promise<boolean> => {
+    const count = await browserWindows();
+    if (count === 0) return true;
+    await tell("close front window");
+    return await windowsBecome(count - 1) && await closeAll();
+  };
+  // Pages of an incognito window have a browser context of their own.
+  const contextOf = async (mark: string): Promise<unknown> => {
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/next?${mark}"}`);
+    const browser = await browserPage();
+    const found = await waitFor(async () => {
+      const { targetInfos } = await browser.send("Target.getTargets");
+      return (Array.isArray(targetInfos) ? targetInfos : []).filter(isRecord).find((info) => String(info.url).includes(mark))?.browserContextId;
+    }, 8);
+    browser.close();
+    return found;
+  };
+  for (const open of [1, 0]) {
+    for (const [title, incognito] of [["New Window", false], ["New Incognito Window", true]] as const) {
+      const mark = `dock-${open}-${incognito ? "incognito" : "ordinary"}`;
+      await steadily(report, await watch(`Dock menu: ${title} with ${open === 1 ? "a" : "no"} window open`, async () => {
+        const ordinary = await contextOf(`${mark}-before`);
+        if (ordinary === undefined) return "the ordinary page didn't open";
+        if (open === 0 && !await closeAll()) return "the windows didn't close";
+        const items = ((await probe({ do: "menuBar", menu: "dock" }))?.items ?? []) as readonly MenuItem[];
+        const item = items.find((candidate) => candidate.path === title);
+        if (item === undefined) return `the menu only has: ${items.map((candidate) => candidate.path).join(", ")}`;
+        if (!item.enabled) return "it's greyed out";
+        await probe({ do: "press", menu: "dock", item: title });
+        if (!await windowsBecome(open + 1)) return `${open} windows became ${await browserWindows()}`;
+        await Bun.sleep(1500);
+        const context = await contextOf(`${mark}-after`);
+        return context === undefined ? "the new window didn't open a page" : (context !== ordinary) === incognito ? undefined : `the new window is ${incognito ? "an ordinary" : "an incognito"} one`;
+      }), async () => {});
+      await start();
+    }
+  }
+  // Any other menu, whoever builds it, asks the same place whether to grey out an item: every command of the app that is
+  // refused without an account has to be one of these.
+  report(await watch("no other command is greyed out for want of an account", async () => {
+    const services = ["contactTheTeam:", "visitHelpCenter:", "openBoostGallery:", "signOut:", "recordTrace:", "cancelTrace:"];
+    const byState = ["setAsDefaultBrowser:", "showAllLittleArcWindows", "closeAllLittleArcWindows"];
+    const answer = await probe({ do: "refusedActions" });
+    const refused = answer?.refused;
+    if (!Array.isArray(refused) || !refused.includes("visitHelpCenter:")) return "the app didn't say which commands it refuses";
+    // What macOS calls on the app, which is no menu's command.
+    const events = /^(\.cxx_destruct|dealloc|application[A-Z].*|computer[A-Z].*|handleScreenParametersDidChange|screen[A-Z].*|screensaver[A-Z].*|setMainMenuOutlets:|setAppleScript(Tabs|Windows):)$/;
+    const unknown = refused.map(String).filter((name) => ![...services, ...byState].includes(name) && !events.test(name));
+    return unknown.length === 0 ? undefined : `greyed out: ${unknown.join(", ")}`;
+  }));
+  report(await watch("Quit asks first", async () => {
+    (await openTab(`${site.url}/next`)).close();
+    const item = (await menu()).find((candidate) => /Quit/.test(candidate.path));
+    if (item === undefined) return "there is no Quit item";
+    const before = (await windows()).length;
+    await probe({ do: "press", item: item.path });
+    await Bun.sleep(2000);
+    // `watch` reports it when the app is gone.
+    return (await windows()).length > before ? undefined : "no question appeared";
+  }));
+  // Arc's own questions are sheets of the class ArcMod lets Quit through (ArcModInstallSheetQuitFix): Quit again while
+  // one is showing must neither ask twice nor quit over a running download.
+  await start();
+  report(await watch("Quit again while Arc asks about a running download keeps the one question", async () => {
+    const page = await openTab(`${site.url}/next`);
+    await page.evaluate("location='/slow.bin'");
+    await Bun.sleep(3000);
+    page.close();
+    const item = (await menu()).find((candidate) => /> Quit /.test(candidate.path));
+    if (item === undefined) return "there is no Quit item";
+    const sheets = async (): Promise<number> => (await windows()).filter((window) => window.sheet).length;
+    await probe({ do: "press", item: item.path });
+    await Bun.sleep(2500);
+    if (await sheets() !== 1) return `the first Quit showed ${await sheets()} questions`;
+    await probe({ do: "press", item: item.path });
+    await tell("quit");
+    await Bun.sleep(2500);
+    // `watch` reports it when the app is gone.
+    return await sheets() === 1 ? undefined : `${await sheets()} questions after quitting again`;
+  }));
+  await start();
+} };
+
+// One check for each bug that reached the everyday ArcMod, or that a review found before it did.
+const regressions: Group = { name: "past bugs", run: async (site, report) => {
+  await start();
+  // A public site without HTTPS made Chromium open a dialog that needs a Chrome window. Public names only, so this needs the internet.
+  await steadily(report, await watch("a link to a site that only works over HTTP", async () => {
+    const page = await openTab(`${site.url}/next`);
+    await page.send("Runtime.evaluate", { expression: "location='http://http.badssl.com/'", userGesture: true });
+    const shown = await waitFor(async () => {
+      const text = await page.evaluate("document.body?.innerText ?? ''");
+      return typeof text === "string" && text.length > 20 && !text.includes("/next") ? text : undefined;
+    }, 15);
+    page.close();
+    await closeTab(page.target);
+    return shown === undefined ? "neither the site nor a warning appeared" : undefined;
+  }), start);
+  // Chromium throws an incognito profile away with its last window; Arc then quit on the next one.
+  for (const [name, pause] of [["a few seconds later", 5000], ["right away", 100]] as const) {
+    await steadily(report, await watch(`incognito window, close it, open another ${name}`, async () => {
+      const count = async (): Promise<number> => (await targets()).length;
+      for (const turn of [1, 2, 3]) {
+        const before = await count();
+        await probe({ do: "press", item: "File > New Incognito Window" });
+        await Bun.sleep(2500);
+        await tell(`tell front window to make new tab with properties {URL:"${site.url}/incognito-${turn}"}`);
+        const opened = await waitFor(async () => (await count()) > before ? true : undefined, 8);
+        if (opened === undefined) return `incognito window ${turn} didn't open its page`;
+        await tell("close front window");
+        await Bun.sleep(pause);
+      }
+      return undefined;
+    }), start);
+  }
+  await steadily(report, await watch("find in a page, then open a link in the background", async () => {
+    const page = await openTab(`${site.url}/menu`);
+    await probe({ do: "focus" });
+    const pressed = await probe({ do: "press", item: "Edit > Find > Find…" });
+    await Bun.sleep(800);
+    await page.send("Input.insertText", { text: "link" });
+    await Bun.sleep(800);
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/next"}`);
+    await Bun.sleep(1200);
+    page.close();
+    await closeTab(page.target);
+    return pressed?.pressed === true || pressed?.pressed === 1 ? undefined : "Find wasn't in the menu";
+  }), start);
+  await steadily(report, await watch("cancel Clear Browsing Data", async () => {
+    const page = await openTab("chrome://settings/clearBrowserData").catch(() => undefined);
+    const target = (await targets()).find((candidate) => candidate.url.includes("clearBrowserData"));
+    if (target === undefined) return "the page didn't open";
+    const settings = page ?? await attach(target.webSocketDebuggerUrl);
+    await Bun.sleep(1500);
+    const pressed = await settings.evaluate("(()=>{const find=r=>{for(const e of r.querySelectorAll('*')){if(e.id==='cancelButton')return e;const inner=e.shadowRoot&&find(e.shadowRoot);if(inner)return inner}};const b=find(document);b?.click();return !!b})()");
+    await Bun.sleep(1000);
+    settings.close();
+    await closeTab(target);
+    return pressed === true ? undefined : "there was no Cancel button";
+  }), start);
+  // Chromium's warning for a nearly full disk, from the button it has for testing it.
+  await steadily(report, await watch("warning for a nearly full disk", async () => {
+    const page = await openTab("chrome://quota-internals");
+    await page.evaluate("[...document.querySelectorAll('[role=tab],button,a')].find(e=>/usage/i.test(e.textContent))?.click()");
+    const pressed = await page.evaluate("(()=>{const o=document.querySelector('#origin-to-test'),b=document.querySelector('#trigger-notification');if(!b)return 'no button';if(o)o.value='https://example.com';b.click();return b.disabled?'disabled':'pressed'})()");
+    await Bun.sleep(1500);
+    page.close();
+    await closeTab(page.target);
+    return pressed === "pressed" ? await unexpectedWindow() : `the button for it: ${String(pressed)}`;
+  }), start);
+} };
+
+// Where a tab can be in the sidebar. Arc treats their pages differently: a favorite whose page moves into a split view
+// gets a copy of it, for example.
+const tabPlaces = [["favorite", "topApp"], ["pinned tab", "pinned"], ["pinned tab in a folder", "pinned"], ["normal tab", "unpinned"]] as const;
+type TabPlace = (typeof tabPlaces)[number];
+const markOf = (place: TabPlace): string => `at=${place[0].replaceAll(" ", "-")}&`;
+const withPlaces = async (site: Site): Promise<void> => {
+  const at = (index: 0 | 1 | 2): string => `${site.url}/menu?${markOf(tabPlaces[index])}`;
+  await placeTabs({ favorite: at(0), pinned: at(1), folder: at(2), others: `${site.url}/color/2040c0` });
+};
+const tabId = async (place: TabPlace): Promise<string> => await tell(`tell front window to get id of (first tab whose location is "${place[1]}" and URL contains "${markOf(place)}")`);
+const selectTab = async (id: string): Promise<void> => { await tell(`tell front window to tell (first tab whose id is "${id}") to select`); };
+type Shown = Page & { readonly target: Target };
+const shownPage = async (mark: string): Promise<Shown | undefined> => await waitFor(async () => {
+  for (const target of (await targets()).filter((candidate) => candidate.url.includes(mark))) {
+    if (await isVisible(target)) return { ...await attach(target.webSocketDebuggerUrl), target };
+  }
+  return undefined;
+}, 10);
+const opened = { count: 0 };
+// Whether a click on a link for a new tab opens its page, wherever Arc puts it.
+const linkOpens = async (page: Page, press: (page: Page) => Promise<unknown>): Promise<boolean> => {
+  const mark = `opened=${opened.count += 1}`;
+  await page.evaluate(`link.href='/color/20c060?${mark}';link.target='_blank';link.rel='noopener';1`);
+  await press(page);
+  return await waitFor(async () => (await targets()).some((target) => target.type === "page" && target.url.endsWith(mark)) ? true : undefined, 6) === true;
+};
+const clickLink = async (page: Page): Promise<void> => {
+  const [x, y] = await page.evaluate("point('link')") as readonly [number, number];
+  for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+};
+// What is wrong with the page a tab shows, if anything. Its window has to own it, or nothing it asks for happens.
+const pageAnswers = async (place: TabPlace): Promise<string | undefined> => {
+  const page = await shownPage(markOf(place));
+  if (page === undefined) return `the ${place[0]}'s page isn't on screen`;
+  // The engine gives a lost page back shortly after it's shown.
+  const owned = await waitFor(async () => (await targets()).find((target) => target.id === page.target.id)?.type === "page" ? true : undefined, 2) === true;
+  const works = await linkOpens(page, clickLink);
+  page.close();
+  return !owned ? `no window owns the ${place[0]}'s page${works ? "" : ", and its links do nothing"}` : works ? undefined : `a link in the ${place[0]} does nothing`;
+};
+const splitIsShown = async (): Promise<boolean> => await waitFor(async () => {
+  const pages = (await targets()).filter((target) => target.type !== "iframe" && target.url.startsWith("http"));
+  return (await Promise.all(pages.map(isVisible))).filter(Boolean).length > 1 ? true : undefined;
+}, 6) === true;
+
+// The page that opens is only half of it: Arc can also change the tab it came from.
+const comingBack: Group = { name: "a tab after it opened something", run: async (site, report) => {
+  const items = ["Open Link in New Tab", "Open Link in Little Arc", "Open Link in New Window", "Open Link in Split View"] as const;
+  for (const place of tabPlaces) {
+    const begin = async (): Promise<void> => {
+      await withPlaces(site);
+      if (place[1] === "unpinned") (await openTab(`${site.url}/menu?${markOf(place)}`)).close();
+    };
+    await begin();
+    for (const item of items) {
+      await steadily(report, await watch(`${place[0]}: ${item}, go to another tab and come back`, async () => {
+        const id = await tabId(place);
+        if (id === "") return `there is no ${place[0]}`;
+        await selectTab(id);
+        const page = await shownPage(markOf(place));
+        if (page === undefined) return `the ${place[0]}'s page isn't on screen`;
+        const { result } = await rightClick(page, "link", item);
+        page.close();
+        if (result !== "pressed") return `the item wasn't pressed (${result})`;
+        if (item === "Open Link in Split View" && !await splitIsShown()) return "no split view opened";
+        await Bun.sleep(1500);
+        if (item === "Open Link in New Window") {
+          if (await browserWindows() !== 2) return "no second window opened";
+          await tell("close front window");
+          await waitFor(async () => await browserWindows() === 1 ? true : undefined, 5);
+        }
+        await probe({ do: "focus" });
+        await selectTab(await tell(`tell front window to get id of (first tab whose URL contains "/color/2040c0")`));
+        await Bun.sleep(1200);
+        // Looked up again: the favorite left after a split is a new tab, and the old one is in the split.
+        await selectTab(await tabId(place));
+        return await pageAnswers(place);
+      }), begin);
+    }
+  }
+} };
+
+// Arc gives a page to a window only once. The first four give it to a window that has closed, so the engine has to find the
+// right one by itself. Not covered: a shortcut the page doesn't use, because the checks send no keystrokes.
+const lostPages: Group = { name: "pages without a window", run: async (site, report) => {
+  for (const place of tabPlaces) {
+    await withPlaces(site);
+    await steadily(report, await watch(`${place[0]}: the window that shows its page takes it`, async () => {
+      await probe({ do: "misplace", pages: 0 });
+      await probe({ do: "press", item: "File > New Window" });
+      if (await waitFor(async () => await browserWindows() === 2 ? true : undefined, 8) === undefined) return "no second window opened";
+      (await openTab(`${site.url}/next`)).close();
+      await tell("close front window");
+      if (await waitFor(async () => await browserWindows() === 1 ? true : undefined, 8) === undefined) return "the second window didn't close";
+      await probe({ do: "focus" });
+      const count = async (): Promise<number> => Number(await tell("tell front window to count of tabs"));
+      const refusing = await waitFor(async () => (await probe({ do: "misplace", pages: 1, to: "closed" }))?.ready === true ? true : undefined, 5);
+      if (refusing === undefined) return "the check has no closed window to give the page to";
+      const before = await count();
+      const added = place[1] === "unpinned" ? 1 : 0;
+      if (added === 1) await tell(`tell front window to make new tab with properties {URL:"${site.url}/menu?${markOf(place)}"}`);
+      else await selectTab(await tabId(place));
+      const wrong = await pageAnswers(place);
+      if (wrong !== undefined) return wrong;
+      if ((await probe({ do: "misplace", pages: 0 }))?.left !== 0) return "the page was never given to the closed window, so this checked nothing";
+      if (await count() > before + added + 1) return "Arc has a tab too many";
+      await selectTab(await tabId(place));
+      const page = await shownPage(markOf(place));
+      if (page === undefined) return "the tab didn't come back";
+      const menu = await linkOpens(page, async (from) => await rightClick(from, "link", "Open Link in New Tab"));
+      const full = await page.evaluate("Promise.race([document.documentElement.requestFullscreen().then(()=>'entered',String),new Promise(r=>setTimeout(()=>r('no answer'),4000))])");
+      if (full === "entered") await page.evaluate("document.exitFullscreen().then(()=>1,()=>0)");
+      await waitFor(async () => (await windows()).some((window) => window.fullScreen) ? undefined : true, 8);
+      page.close();
+      return !menu ? "Open Link in New Tab does nothing" : full === "entered" ? undefined : `full screen doesn't work: ${String(full)}`;
+    }), async () => {});
+  }
+  const secondWindow = async (item: string): Promise<boolean> => {
+    await probe({ do: "press", item });
+    const opened = await waitFor(async () => await browserWindows() === 2 ? true : undefined, 8) === true;
+    await Bun.sleep(1500);
+    await probe({ do: "focus" });
+    return opened;
+  };
+  const openHere = async (path: string): Promise<void> => { await tell(`tell front window to make new tab with properties {URL:"${site.url}${path}"}`); };
+  const targetOf = async (mark: string): Promise<Target | undefined> => (await targets()).find((target) => target.url.includes(mark));
+  const windowOf = async (target: Target): Promise<unknown> => {
+    const browser = await browserPage();
+    const reply = await browser.send("Browser.getWindowForTarget", { targetId: target.id });
+    browser.close();
+    return reply.windowId;
+  };
+  await start();
+  await steadily(report, await watch("an incognito page is never added to an ordinary window", async () => {
+    await probe({ do: "misplace", pages: 0 });
+    const ordinary = await openTab(`${site.url}/next`);
+    ordinary.close();
+    const ordinaryWindow = await windowOf(ordinary.target);
+    if (ordinaryWindow === undefined) return "the engine doesn't say which window has the ordinary page";
+    if (!await secondWindow("File > New Incognito Window")) return "no incognito window opened";
+    await probe({ do: "misplace", pages: 1, to: "other profile" });
+    await openHere("/menu?private");
+    const target = await waitFor(async () => await targetOf("/menu?private"), 8);
+    if (target === undefined) return "the incognito page didn't open";
+    if ((await probe({ do: "misplace", pages: 0 }))?.left !== 0) return "the page was never given to the ordinary window, so this checked nothing";
+    if (await windowOf(target) === ordinaryWindow) return "the incognito page is in the ordinary window";
+    const owned = await waitFor(async () => (await targetOf("/menu?private"))?.type === "page" ? true : undefined, 4) === true;
+    return !owned ? "no window owns the incognito page" : await windowOf(target) === ordinaryWindow ? "the incognito page went to the ordinary window" : undefined;
+  }), async () => {});
+  await start();
+  await steadily(report, await watch("a window whose close is cancelled keeps a page that came meanwhile", async () => {
+    if (!await secondWindow("File > New Window")) return "no second window opened";
+    const asking = await openTab(`${site.url}/menu?asks`);
+    await asking.send("Page.enable");
+    await asking.evaluate("addEventListener('beforeunload',e=>e.preventDefault());1");
+    await pageClick(asking);
+    // The script command waits for the answer, so this doesn't wait for the command.
+    await probe({ do: "press", item: "File > Close Window" });
+    await Bun.sleep(1200);
+    await openHere("/menu?meanwhile");
+    const came = await waitFor(async () => await targetOf("/menu?meanwhile"), 8);
+    const answered = await asking.send("Page.handleJavaScriptDialog", { accept: false });
+    asking.close();
+    if ("error" in answered) return "the window didn't ask whether to leave the page, so this checked nothing";
+    if (came === undefined) return "the page didn't open";
+    const owned = await waitFor(async () => (await targetOf("/menu?meanwhile"))?.type === "page" ? true : undefined, 4) === true;
+    return await browserWindows() !== 2 ? "the window closed" : owned ? undefined : "no window owns the page";
+  }), async () => {});
+  await start();
+  await steadily(report, await watch("a copy made while the tabs change goes next to its page", async () => {
+    await probe({ do: "misplace", pages: 0 });
+    const [source, after] = [await openTab(`${site.url}/menu?source`), await openTab(`${site.url}/next?after`)];
+    if ((await probe({ do: "copyDuringChange", address: "/menu?source" }))?.found !== true) return "the check can't find its page";
+    const last = await openTab(`${site.url}/next?last`);
+    for (const page of [source, after, last]) page.close();
+    const state = async (): Promise<{ readonly page: Record<string, unknown>; readonly copy: Record<string, unknown> } | undefined> => {
+      const reply = await probe({ do: "browserState", address: "/menu?source" });
+      return isRecord(reply?.page) && isRecord(reply.copy) ? { page: reply.page, copy: reply.copy } : undefined;
+    };
+    const placed = await waitFor(async () => { const now = await state(); return now?.copy.hasBrowser === 1 || now?.copy.hasBrowser === true ? now : undefined; }, 4);
+    if (placed === undefined) return `no window owns the copy (${JSON.stringify(await state())})`;
+    if (Number(placed.copy.tabIndex) !== Number(placed.page.tabIndex) + 1) return `the copy is at ${String(placed.copy.tabIndex)} and its page at ${String(placed.page.tabIndex)}`;
+    return Number(placed.copy.active) === 0 ? undefined : "the copy became the active tab";
+  }), async () => {});
+} };
+
+export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, copying, screens, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions];
+export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
+  const server = serve();
+  try {
+    await run({ url: `http://127.0.0.1:${server.port}` });
+  } finally {
+    await server.stop(true);
+  }
+};

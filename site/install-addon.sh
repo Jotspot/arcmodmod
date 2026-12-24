@@ -1,0 +1,198 @@
+#!/bin/bash
+# Installs ArcMod __BASE__ with the __REPO__ tweaks __RELEASE__:
+#   curl -fsSL https://github.com/__REPO__/releases/latest/download/install.sh | bash
+# tools/build-addon.ts fills in the names in capitals and makes the add-on. ArcMod itself comes from its own GitHub release;
+# an installed ArcMod of the same version is used instead when every file in it checks out, so most updates only download the
+# add-on. Everything happens in a copy, which is checked before it takes the old app's place. Based on site/install.sh.
+#
+# ArcMod's Update button gets here through Contents/Resources/arcmod-addon-install.sh, with ARCMOD_UPDATE_PID and ARCMOD_APP.
+# For tests: ARCMOD_BASE_URL and ARCMOD_ADDON_URL (the checksums still count), ARCMOD_DEST and ARCMOD_NO_OPEN.
+set -euo pipefail
+
+BASE="__BASE__"
+BASE_SHA="__BASE_SHA__"
+ADDON_SHA="__ADDON_SHA__"
+ENGINE_MAJOR="__ENGINE_MAJOR__"
+# The part of Arc's executable that signing doesn't change, and its checksum before and after the add-on.
+CODE_START="__CODE_START__"
+CODE_END="__CODE_END__"
+CODE_SHA="__CODE_SHA__"
+PATCHED_SHA="__PATCHED_SHA__"
+base_url="${ARCMOD_BASE_URL:-https://github.com/CryogenicPlanet/arc/releases/download/$BASE/ArcMod-arm64.dmg}"
+addon_url="${ARCMOD_ADDON_URL:-https://github.com/__REPO__/releases/download/__RELEASE__/addon.tar.xz}"
+
+updating="${ARCMOD_UPDATE_PID:-}"
+work=""
+mounted=""
+lock=""
+reported=""
+closed=""   # ArcMod has quit for the update, so a failure from here on reopens it.
+new=""
+app=""
+stage="The download didn't finish. Check your connection and try again."
+
+say() { printf '%s\n' "$*"; }
+launch() { [ -n "${ARCMOD_NO_OPEN:-}" ] || open "$app"; }
+report() {
+  [ -n "$updating" ] && [ -z "$reported" ] || return 0
+  reported=1
+  say "ARCMOD-UPDATE-FAILED"
+  if [ -z "${ARCMOD_NO_OPEN:-}" ]; then
+    osascript - "$1" >/dev/null 2>&1 <<'EOF' || true
+on run argv
+  display alert "ArcMod couldn't update" message (item 1 of argv)
+end run
+EOF
+  fi
+  if [ -n "$closed" ] && [ -d "$app" ]; then launch || true; fi
+}
+fail() { say "$*"; report "$*"; exit 1; }
+cleanup() {
+  local status=$?
+  [ -n "$mounted" ] && hdiutil detach -quiet "$mounted" 2>/dev/null || true
+  [ -n "$new" ] && rm -rf "$new"
+  [ -n "$work" ] && rm -rf "$work"
+  [ -n "$lock" ] && rmdir "$lock" 2>/dev/null || true
+  if [ "$status" -ne 0 ]; then
+    [ -n "$reported" ] || [ -n "$updating" ] || say "Nothing was installed. $stage"
+    report "$stage"
+  fi
+  return 0
+}
+
+running() { ps -axo command= | awk -v exe="$app/Contents/MacOS/Arc" '$0 == exe || index($0, exe " ") == 1 { found = 1 } END { exit !found }'; }
+sha() { shasum -a 256 "$1" | awk '{print $1}'; }
+code_sha() { head -c "$CODE_END" "$1" | tail -c +"$((CODE_START + 1))" | shasum -a 256 | awk '{print $1}'; }
+# put <ranges> <bytes> <executable>: each range is "offset length", its bytes follow each other in <bytes>.
+put() {
+  local offset length at=0
+  while read -r offset length; do
+    dd if="$2" of="$3" bs=1 skip="$at" seek="$offset" count="$length" conv=notrunc 2>/dev/null || return 1
+    at=$((at + length))
+  done < "$1"
+}
+# The icon chosen in Settings → Icon sits on the app's folder, which signing doesn't allow. ArcMod puts it back when it opens.
+strip() { rm -f "$1/Icon"$'\r' && xattr -cr "$1"; }
+
+# An installed ArcMod of the right version, with an earlier add-on taken back out of its executable.
+use_installed() {
+  local exe="$new/Contents/MacOS/Arc" kept="$new/Contents/Resources/arcmod-addon"
+  [ -d "$app" ] || return 1
+  [ "$(plutil -extract ArcModVersion raw "$app/Contents/Info.plist" 2>/dev/null)" = "$BASE" ] || return 1
+  cp -cRp "$app" "$new" 2>/dev/null || return 1
+  strip "$new" || return 1
+  if [ -f "$kept/ranges" ]; then put "$kept/ranges" "$kept/original" "$exe" || return 1; fi
+  [ "$(code_sha "$exe")" = "$CODE_SHA" ] || return 1
+  (cd "$new" && shasum -a 256 -c --status "$work/addon/base.sha256" 2>/dev/null) || return 1
+}
+
+download_base() {
+  say "Downloading ArcMod $BASE…"
+  curl -fL --progress-bar -o "$work/ArcMod.dmg" "$base_url"
+  [ "$(sha "$work/ArcMod.dmg")" = "$BASE_SHA" ] || fail "ArcMod's download doesn't match its checksum, so nothing was installed."
+  stage="ArcMod's disk image couldn't be opened, so nothing was installed."
+  mounted="$work/volume"
+  hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mounted" "$work/ArcMod.dmg"
+  [ -d "$mounted/ArcMod.app" ] || fail "The disk image has no ArcMod.app, so nothing was installed."
+  stage="Copying ArcMod failed, so nothing was changed. Is the disk full?"
+  ditto --noqtn "$mounted/ArcMod.app" "$new"
+  strip "$new"
+  [ "$(code_sha "$new/Contents/MacOS/Arc")" = "$CODE_SHA" ] || fail "This ArcMod isn't the one the tweaks were made for, so nothing was installed."
+}
+
+add_tweaks() {
+  local addon="$work/addon" exe="$new/Contents/MacOS/Arc" info="$new/Contents/Info.plist" kept="$new/Contents/Resources/arcmod-addon" path key type value
+  stage="Adding the tweaks failed, so nothing was changed."
+  put "$addon/ranges" "$addon/patched" "$exe"
+  [ "$(code_sha "$exe")" = "$PATCHED_SHA" ] || fail "$stage"
+  while IFS= read -r path; do rm -rf "${new:?}/$path"; done < "$addon/removed"
+  ditto "$addon/files" "$new"
+  while IFS=$'\t' read -r key type value; do
+    plutil -remove "$key" "$info" >/dev/null 2>&1 || true
+    [ "$type" = remove ] || plutil -insert "$key" "-$type" "$value" "$info"
+  done < "$addon/info"
+  rm -rf "$kept"
+  mkdir -p "$kept"
+  cp "$addon/ranges" "$addon/original" "$kept/"
+  # Signed here, for this Mac only: no certificate, and nothing to approve in Privacy & Security.
+  codesign --force --sign - --timestamp=none "$new" 2>/dev/null
+  codesign --verify --deep --strict "$new" 2>/dev/null || fail "The finished app's signature didn't check out, so nothing was installed."
+}
+
+# Two renames in the same folder: the old app is only moved aside, and comes back if the new one can't take its place.
+swap() {
+  local old=""
+  stage="The new ArcMod couldn't be put in place, so the one you had is back where it was."
+  if [ -e "$app" ]; then
+    old="$(dirname "$app")/.ArcMod-old.$$.app"
+    mv "$app" "$old"
+  fi
+  if ! mv "$new" "$app"; then
+    [ -z "$old" ] || mv "$old" "$app"
+    fail "$stage"
+  fi
+  new=""
+  if [ -n "$old" ]; then
+    if mv "$old" "$HOME/.Trash/ArcMod $(date +%Y-%m-%d\ %H.%M.%S).app" 2>/dev/null; then say "Moved the ArcMod you had to the Trash."
+    else say "The ArcMod you had is still at $old."; fi
+  fi
+}
+
+main() {
+  local dest last="$HOME/Library/Application Support/ArcMod/User Data/Last Version" major
+  trap cleanup EXIT
+  trap 'exit 1' INT TERM HUP
+  [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || fail "ArcMod needs a Mac with Apple Silicon."
+  if [ -n "$updating" ]; then
+    app="${ARCMOD_APP:?}"
+    case "$app" in
+      /Volumes/*|*/AppTranslocation/*) fail "ArcMod is running from its disk image or Downloads. Move it to Applications, open it from there, and update again." ;;
+    esac
+    [ -w "$(dirname "$app")" ] || fail "ArcMod's folder ($(dirname "$app")) can't be written to, so it can't be updated in place."
+  else
+    dest="${ARCMOD_DEST:-/Applications}"
+    [ -w "$dest" ] || { dest="$HOME/Applications"; mkdir -p "$dest"; }
+    app="$dest/ArcMod.app"
+    running && fail "Quit ArcMod first, then run this again."
+  fi
+  # Chromium upgrades a profile in place, and an older one then drops what it can't read.
+  if [ -f "$last" ]; then
+    major="$(cut -d. -f1 < "$last" | tr -cd 0-9)"
+    [ "${major:-0}" -le "$ENGINE_MAJOR" ] || fail "Your ArcMod data is from a newer browser engine ($major) than these tweaks have ($ENGINE_MAJOR), and opening it could lose data. Wait for their next release."
+  fi
+  # One at a time.
+  lock="${TMPDIR:-/tmp}/arcmod-update.lock"
+  mkdir "$lock" 2>/dev/null || { lock=""; fail "An install or update is already running. If it isn't, delete ${TMPDIR:-/tmp}/arcmod-update.lock and try again."; }
+  work="$(mktemp -d)"
+  new="$(dirname "$app")/.ArcMod-update.$$.app"
+
+  say "Downloading the tweaks (__RELEASE__)…"
+  curl -fL --progress-bar -o "$work/addon.tar.xz" "$addon_url"
+  [ "$(sha "$work/addon.tar.xz")" = "$ADDON_SHA" ] || fail "The tweaks' download doesn't match its checksum, so nothing was installed."
+  mkdir "$work/addon"
+  tar -xJf "$work/addon.tar.xz" -C "$work/addon"
+
+  if use_installed; then say "Using the ArcMod $BASE that's already here."
+  else rm -rf "$new"; download_base; fi
+  add_tweaks
+
+  if [ -n "$updating" ]; then
+    # The update is ready, so now ArcMod can close (it watches for this line). If it stays open for 10 minutes, nothing changes.
+    say "ARCMOD-UPDATE-READY"
+    for _ in $(seq 1 600); do kill -0 "$updating" 2>/dev/null || break; sleep 1; done
+    kill -0 "$updating" 2>/dev/null && fail "ArcMod stayed open, so the update wasn't installed."
+    closed=1
+    sleep 1
+  else
+    running && fail "ArcMod was opened meanwhile, so nothing was changed. Quit it and run this again."
+  fi
+  swap
+  if [ -z "$updating" ]; then
+    say "ArcMod is in $(dirname "$app"). Opening it…"
+    say "macOS will ask to let ArcMod use \"Arc Safe Storage\": choose Always Allow."
+  fi
+  launch
+}
+
+# Last, so a download that's cut off runs nothing.
+main

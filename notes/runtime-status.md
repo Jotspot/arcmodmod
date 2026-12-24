@@ -1,0 +1,143 @@
+# ArcMod runtime status
+
+Known problems are listed in the [status issue](https://github.com/CryogenicPlanet/arc/issues/1). This file records what has been
+checked, how, and the limits of each check.
+
+Target: Arc 1.168.0 (88413), arm64. Most of this was verified on 2026-10-13; later
+changes are listed first. It is not a known-good shortcut baseline.
+
+## Since 2026-10-13
+
+- The welcome is Arc's own onboarding, opened without an account and checked live in a test copy with made-up data (2026-12-24). What was
+  and wasn't seen is in `notes/onboarding.md`.
+- Custom icons, engine swap and other browsers' imports (2026-12-24). `tools/test-views.ts` draws the settings without showing a window, and swaps a site with stand-ins for the engine's classes. The four readers were run with
+  `--check` on real data. Not seen in the running app yet: the ArcMod Import window, an import of real data, the
+  swap on a real tab, and a custom icon in the Dock.
+- `tools/import-arc-data.ts` moves all of stock Arc over, sidebar included (2026-12-16). Checked live in an agent
+  build with a scrambled copy of a real Arc 1.177.0 sidebar (titles and addresses replaced): 5 spaces, 22 folders,
+  132 tabs, 2,082 archived tabs and an added second profile all loaded and survived a restart. Custom profiles
+  carry the install's `machineID`; without translating it, or without the profile in `Local State`, Arc shows
+  "Missing Profile!" and moves the space to Default. Arc 1.177.0 is on Chromium 159, ArcMod on 155: `Web Data`,
+  `Account Web Data` and `DIPS` need a newer engine, so ArcMod keeps its own.
+- **Import from Arc…** opens a window of its own, `Contents/Helpers/ArcMod Import.app` (2026-12-16), because ArcMod has
+  to be closed while its profile is replaced. `tools/build-import-app.ts` builds it: `mods/import/ImportWindow.swift`
+  plus `tools/import-arc-data.ts` compiled with Bun (137 MB, 67 MB compressed), so it needs no Terminal, Bun or
+  checkout. With `--importer <executable>` it builds one that runs a stand-in and never closes real browsers; every
+  page, cancelling and a full import into a disposable home folder were checked that way. Opening it from the menu,
+  quitting the real browsers and opening ArcMod at the end haven't been tried live.
+- Clicking the Dock icon with no window open opens one. Arc keeps the closed window, hidden, and its own handler
+  relies on account state (2026-12-16).
+- Performance, from the `neon-perf` branch (2026-12-15): the app icon is written only when it changed, Sentry never
+  starts, analytics uses Arc's own no-op client, and the Metal window background is on. Measured on a heavy
+  synthetic profile, 5 runs each: engine ready 802 → 556 ms, about 8% less CPU switching tabs, 183 → 0 blocked
+  telemetry requests, 12 MB less memory at launch; sidebar scrolling is about 3% slower with the Metal background.
+- `bun tools/build-mod.ts --engine <ArcCore.framework>` builds ArcMod on another engine,
+  such as [Arc Engine](https://github.com/CryogenicPlanet/arc-engine), our engine built
+  from Chromium (2026-10-23). Its status is in that repo's README and `NEXT.md`.
+- Agent native tools can perform an element's advertised accessibility action, and
+  `agent-cdp activate` selects a tab through DevTools (2026-10-23).
+
+- 2026-12-16: on Arc Engine, every launch signed out of Google on the web. Arc's app sets
+  `GOOGLE_DEFAULT_CLIENT_ID` and `GOOGLE_DEFAULT_CLIENT_SECRET`, which made Chromium manage Google accounts and
+  log out those without a browser sign-in. The engine now turns browser sign-in off (arc-engine 7e67bb58).
+  `bun run test:google-signin` checks it on the validation build against a fake Google server: the fixed engine
+  sends no logout and stays signed in after a restart; the engine before it fails. Also confirmed once with a
+  real sign-in on the everyday ArcMod. Extensions' `chrome.identity.getAuthToken` is refused as a result.
+- 2026-12-16: pages now take keyboard focus on Arc Engine, so full-screen video works in every tab. Leaving
+  full screen while the window is still entering isn't checked live.
+
+## Agent sessions
+
+`--agent <slug>` creates separate app/data/preferences ownership and routes
+external links and the Little Arc menu action to full browser windows. The local
+`arcmod` stdio MCP adapter now exposes 15 browser/native tools, exclusive kernel
+session leases, fresh page/element handles, accessible page state, trusted
+background input, awaited navigation, explicit waits and inline screenshots.
+Native UI inspection stays bound to the exact agent PID; badge AX labels and a
+PID-bound native-readiness record are installed in new agent builds.
+
+Two independent MCP clients passed concurrent localhost workflows, navigation,
+async results, screenshot/native state, stale/foreign handle and competing CLI
+checks with zero agent foreground observations in 240 samples. A cold-start crash
+preceded the native-readiness barrier; two reruns passed after it. Source checks
+and the full suite pass with stable Bun 1.4.3. See [computer-use-tools.md](computer-use-tools.md)
+for setup, evidence and limits, and [agent-sessions.md](agent-sessions.md) for the
+native/shared-state diagnosis. The MCP adapter is registered in local Codex
+configuration; clients must load it. Computer Use itself still exposes native
+apps, with no custom browser-provider adapter installed.
+
+## Implemented and checked
+
+- Full shortcut audit covers 162 NIB actions, 19 generated native window bindings,
+  two generated alternates and dynamic Space selection. Eighteen omitted local
+  selectors now pass the finite nil-session bridge while retaining native state
+  checks. Normal ArcMod was rebuilt/signed; 72 live context/action checks cover
+  editing, rich text/spelling, tab/window navigation, splits, pinning, browser tools
+  and repaired local dialogs. Inventory drift and missing local/service routing
+  fail tests/builds. See [shortcut-audit.md](shortcut-audit.md) for every case,
+  generated command ownership, source fingerprints and live limits.
+- Local browsing without an account, vendor service filtering, separate ArcMod data,
+  the bottom `ARC MOD` marker and reuse of one Little Arc are implemented. Details
+  and earlier runtime evidence are in `local-mode.md`.
+- Cmd+T opens the native command bar. Its nil-session path now cleans up the native
+  state snapshot before continuing to the local action.
+- Cmd+L then Cmd+C now copies the selected URL. Arc's ordinary Edit → Copy item
+  uses `copyAction:`, which was missing from the finite local shortcut policy.
+  Admitting that wrapper preserves the existing validator continuation and native
+  `copy:` responder dispatch; no binary patch or new hook was added. Rebuilt,
+  signed normal ArcMod passed live full-URL and partial-selection clipboard checks,
+  Edit → Copy was enabled, and Shift+Cmd+C still copied the full URL. With an empty
+  selection the native command-bar path produced an empty clipboard; this change
+  does not add new empty-selection semantics. Native policy tests also retain
+  unavailable-service binding precedence for the new selector.
+- Cmd+, opens Settings. Shortcuts and Profiles load, and Settings can be closed and
+  reopened. The crash report traced the previous failure to eager CloudKit account
+  status access; the local patch supplies `couldNotDetermine` to the existing reducer.
+- Storable JSON encoding is compact. The indirect Foundation result is initialized
+  through `x8`, verified by a native ABI probe. A read-only Codable surrogate measured
+  36.7% fewer bytes across five captured stores; this does not establish an overall
+  browser speedup. Existing data is rewritten through ordinary native saves.
+- LaunchDarkly starts offline. No LaunchDarkly requests appeared after startup in
+  the measured mod runs. Other blocked SDKs can still retry locally.
+- Six verified telemetry defaults are disabled while preserving unrelated overrides.
+- The finite local shortcut classifier and native menu-validation bridge are
+  implemented and covered by native and binary tests.
+- Cmd+W removes loaded disposable unpinned tabs, and Cmd+Shift+T restores the closed
+  tab. The shared close helper previously rejected nil `currentUserID` derived from
+  `WindowsState.authSession`. A scoped bridge at `0x102a3ade8` supplies a native small
+  String only for that presence check, then resumes `0x102a3adec`. It preserves existing
+  nonnil IDs and leaves global account getters unchanged. The helper only releases
+  the fallback; it does not persist it or use it as an archive owner.
+- Cmd+[ and Cmd+] navigated between local fixture pages in the current mod. Back also
+  worked immediately after a failed close in the earlier build. No history patch was
+  needed for these checks.
+- The account requirement in the native saved-session restoration action is removed
+  at `0x102ab2f48`, after state destruction. Saved-data checks and global authentication
+  getters remain intact. This passes binary tests and fresh review; automatic startup
+  restoration is not established by the current runtime checks.
+
+## Open regressions
+
+- The bounded account-guard audit is complete; see `local-guard-audit.md` for exact
+  paths and preserved service checks. The complete shortcut inventory and priority
+  live matrix are recorded in `shortcut-audit.md`; destructive commands and every
+  possible profile/Space/modal combination remain outside live verification.
+- Automatic startup restoration still opened a fresh window during restart testing.
+  This remains a separate unresolved behavior after removing the confirmed account
+  gate; upstream encoding/dispatch did not expose another account rejection.
+- The initial Rename Space menu attempt after a rebuild was a transient no-op.
+  Subsequent command-bar/menu checks and a fresh-launch first-dialog retest passed.
+  No further account guard was found; the initial transient cause is unproven.
+
+## Validation boundaries
+
+Typecheck, lint, twelve Bun binary tests, native service-policy tests and native shortcut
+policy tests pass. The native ABI probe checks both Foundation formatting and the local
+close fallback String representation. Build signing passed before launch. A fresh
+read-only review verified bridge branches, register preservation, ownership and padding.
+Do not describe those checks as proof that every shortcut works.
+
+The back-forward-cache experiment did not produce persisted page restoration; no
+bfcache change is retained. Command-bar captures used different workloads and cannot
+be compared as a measured speedup. Raw profiles and browser data remain local and
+are ignored by Git.

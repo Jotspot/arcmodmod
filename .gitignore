@@ -1,0 +1,38 @@
+# Notes for coding agents, which have paths from one Mac in them
+AGENTS.md
+CLAUDE.md
+.claude/
+.codex/
+
+# Secrets
+.env
+.env.*
+*.pem
+*.p8
+*.p12
+*.key
+*.mobileprovision
+credentials*.json
+
+# Builds and downloads
+build/
+node_modules/
+*.app/
+*.dmg
+*.dmg.sha256
+*.dylib
+*.tar.xz
+*.log
+*.tsbuildinfo
+
+# Arc's own files, which belong to The Browser Company
+bin/
+dump/
+ghidra/
+engine/
+
+# Scratch and system
+scratchpad/
+profiles/
+.vercel/
+.DS_Store

@@ -1,0 +1,506 @@
+// Loaded into the test build only (tools/live/harness.ts), never into an installed ArcMod.
+// It reports what is on screen and presses menu items, so tests can check what a person would see.
+// Commands arrive as JSON in $ARCMOD_PROBE/in and answers go to $ARCMOD_PROBE/out, one at a time.
+// The test build gets a clipboard of its own, and page context menus are answered without opening.
+#import <AppKit/AppKit.h>
+#import <dlfcn.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
+
+// The probe's execute javascript command, and the answer Arc gave it.
+static NSScriptCommand *javascriptCommand;
+static NSDictionary *javascriptAnswer;
+static void (*resumeCommand)(id, SEL, id);
+// Arc answers once, empty, while the command starts; ArcMod holds that answer back. Only later answers count.
+static BOOL javascriptStarting;
+static void noteResumedCommand(NSScriptCommand *self, SEL command, id result) {
+  if (self == javascriptCommand && !javascriptAnswer && !javascriptStarting) {
+    javascriptAnswer = @{@"done": @YES, @"value": [result isKindOfClass:NSString.class] ? result : [result description] ?: @"",
+      @"error": self.scriptErrorString ?: @"", @"number": @(self.scriptErrorNumber)};
+  }
+  resumeCommand(self, command, result);
+}
+
+static NSString *folder;
+static NSString *armedItem;          // the context menu item to press next, or nil to only list them
+static NSMutableArray *menuItems;    // what the last context menu offered
+static NSString *menuResult = @"none";
+static NSWindow *focusedWindow, *mainWindow;
+
+static NSPasteboard *testPasteboard(id self, SEL command) {
+  static NSPasteboard *board;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ board = [NSPasteboard pasteboardWithUniqueName]; });
+  return board;
+}
+
+// When Arc asks the engine for the most visited sites (to build the command bar's suggestions), and how many it got.
+static NSInteger topSitesCalls, topSitesCount = -1;
+static void (*getTopSites)(id, SEL, void (^)(NSArray *));
+static void logTopSites(id self, SEL command, void (^completion)(NSArray *)) {
+  topSitesCalls++;
+  void (^original)(NSArray *) = [completion copy];
+  getTopSites(self, command, ^(NSArray *sites) {
+    topSitesCount = (NSInteger)sites.count;
+    if (original) original(sites);
+  });
+}
+static void watchTopSites(void) {
+  static BOOL tried;
+  if (tried) return;
+  tried = YES;
+  Method method = class_getInstanceMethod(NSClassFromString(@"ArcBrowserContextHistory"), NSSelectorFromString(@"getTopSitesFromHistory:"));
+  if (method && strcmp(method_getTypeEncoding(method), "v24@0:8@?16") == 0)
+    getTopSites = (void (*)(id, SEL, void (^)(NSArray *)))method_setImplementation(method, (IMP)logTopSites);
+}
+
+// The menu bar, or with menu "dock" the one macOS asks the app for when someone right-clicks its Dock icon.
+static NSMenu *askedMenu(NSDictionary *request) {
+  return [request[@"menu"] isEqual:@"dock"] ? [NSApp.delegate applicationDockMenu:NSApp] : NSApp.mainMenu;
+}
+
+static BOOL walk(NSMenu *menu, NSString *prefix, NSString *wanted, NSMutableArray *found) {
+  if ([menu.delegate respondsToSelector:@selector(menuNeedsUpdate:)]) [menu.delegate menuNeedsUpdate:menu];
+  [menu update];
+  for (NSInteger i = 0; i < menu.numberOfItems; i++) {
+    NSMenuItem *item = [menu itemAtIndex:i];
+    if (item.separatorItem || item.hidden) continue;
+    NSString *path = [prefix stringByAppendingString:item.title];
+    if (item.submenu) {
+      if (walk(item.submenu, [path stringByAppendingString:@" > "], wanted, found)) return YES;
+    } else if (!wanted) {
+      [found addObject:@{@"path": path, @"enabled": @(item.enabled)}];
+    } else if ([path isEqual:wanted] && item.enabled) {
+      [menu performActionForItemAtIndex:i];
+      return YES;
+    }
+  }
+  return NO;
+}
+
+static void popUpContextMenu(NSMenu *menu, SEL command, id event, id view, id font, id extra) {
+  menuItems = [NSMutableArray new];
+  NSString *wanted = armedItem;
+  armedItem = nil;
+  walk(menu, @"", nil, menuItems);
+  menuResult = wanted ? @"pressing" : @"listed";
+  if (wanted) menuResult = walk(menu, @"", wanted, nil) ? @"pressed" : @"missing";
+}
+
+static BOOL isFocused(NSWindow *self, SEL command) { return self == focusedWindow; }
+static BOOL isActive(id self, SEL command) { return YES; }
+static NSWindow *focused(id self, SEL command) { return focusedWindow; }
+static BOOL isMain(NSWindow *self, SEL command) { return self == mainWindow; }
+static NSWindow *mainOne(id self, SEL command) { return mainWindow; }
+static void replace(Class owner, SEL selector, IMP implementation) {
+  method_setImplementation(class_getInstanceMethod(owner, selector), implementation);
+}
+// The first view of this kind on screen, in or under this one.
+static id shownView(NSView *view, BOOL (^wanted)(NSView *)) {
+  if (!view || view.hiddenOrHasHiddenAncestor) return nil;
+  if (wanted(view)) return view;
+  for (NSView *child in view.subviews) { id found = shownView(child, wanted); if (found) return found; }
+  return nil;
+}
+static id textField(NSWindow *window) {
+  return shownView(window.contentView, ^BOOL(NSView *view) { return ([view isKindOfClass:NSTextField.class] && ((NSTextField *)view).editable) || ([view isKindOfClass:NSTextView.class] && ((NSTextView *)view).editable); });
+}
+
+// The test build stays in the background, so its window is told it has focus. `wanted` is a window's class or title, or
+// "question" for one that asks for text over the browser window.
+static BOOL focusWindow(NSString *wanted) {
+  NSWindow *next = nil, *browser = nil;
+  for (NSWindow *window in NSApp.windows) {
+    if (!window.visible) continue;
+    NSString *name = NSStringFromClass(window.class);
+    if ([name isEqual:@"Arc.BrowserWindow"]) browser = window;
+    if ([wanted isEqual:@"question"] ? ![name isEqual:@"Arc.BrowserWindow"] && (window.sheet || window == NSApp.modalWindow || window.parentWindow) && textField(window) != nil : [name isEqual:wanted] || [window.title isEqual:wanted]) next = window;
+  }
+  if (!next && ![wanted isEqual:@"Arc.BrowserWindow"]) return NO;
+  // The app observes these two, and AppKit throws when a value changes without notice.
+  for (NSString *key in @[@"keyWindow", @"mainWindow"]) [NSApp willChangeValueForKey:key];
+  if (next) focusedWindow = next;
+  // As in AppKit, a sheet or panel has the keyboard while the window it belongs to stays the main one.
+  mainWindow = focusedWindow.sheetParent ?: (focusedWindow.canBecomeMainWindow ? focusedWindow : browser);
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    replace(NSWindow.class, @selector(isKeyWindow), (IMP)isFocused);
+    replace(NSWindow.class, @selector(isMainWindow), (IMP)isMain);
+    replace(NSApplication.class, @selector(isActive), (IMP)isActive);
+    replace(NSApplication.class, @selector(keyWindow), (IMP)focused);
+    replace(NSApplication.class, @selector(mainWindow), (IMP)mainOne);
+  });
+  for (NSString *key in @[@"keyWindow", @"mainWindow"]) [NSApp didChangeValueForKey:key];
+  [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
+  [focusedWindow becomeKeyWindow];
+  [mainWindow becomeMainWindow];
+  return YES;
+}
+
+static void countViews(NSView *view, NSString *match, NSMutableArray *found) {
+  if (view.hiddenOrHasHiddenAncestor) return;
+  if ([NSStringFromClass(view.class) containsString:match]) {
+    NSRect inWindow = [view convertRect:view.bounds toView:nil];
+    [found addObject:@{@"class": NSStringFromClass(view.class), @"width": @(inWindow.size.width), @"height": @(inWindow.size.height)}];
+  }
+  for (NSView *child in view.subviews) countViews(child, match, found);
+}
+
+static void dismissDialogs(void) {
+  for (NSWindow *window in NSApp.windows.copy) {
+    NSWindow *sheet = window.attachedSheet ?: (NSApp.modalWindow == window ? window : nil);
+    if ([window isKindOfClass:NSSavePanel.class] && window.visible) sheet = window;
+    if (!sheet) continue;
+    if ([sheet isKindOfClass:NSSavePanel.class]) [(NSSavePanel *)sheet cancel:nil];
+    else if (window.attachedSheet) [window endSheet:sheet returnCode:NSModalResponseCancel];
+    else [NSApp abortModal];
+  }
+}
+
+// The colors a person would see in a window, as a grid of "rrggbb". An app may always look at its own windows. The
+// function is gone from newer SDKs but not from macOS.
+static NSArray *look(NSWindow *window) {
+  static CGImageRef (*capture)(CGRect, uint32_t, uint32_t, uint32_t);
+  if (!capture) capture = dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+  CGImageRef image = capture ? capture(CGRectNull, 1 << 3, (uint32_t)window.windowNumber, 1) : NULL;
+  if (!image) return @[];
+  enum { side = 24 };
+  uint8_t pixels[side * side * 4] = {0};
+  CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef context = CGBitmapContextCreate(pixels, side, side, 8, side * 4, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+  CGContextSetInterpolationQuality(context, kCGInterpolationNone);
+  CGContextDrawImage(context, CGRectMake(0, 0, side, side), image);
+  NSMutableArray *colors = [NSMutableArray new];
+  for (int i = 0; i < side * side; i++) [colors addObject:[NSString stringWithFormat:@"%02x%02x%02x", pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2]]];
+  CGContextRelease(context);
+  CGColorSpaceRelease(space);
+  CGImageRelease(image);
+  return colors;
+}
+
+// Every icon the engine gave the app for a page: which page, and whether there was a picture.
+static NSMutableArray *iconLog;
+static void (*setFavicon)(id, SEL, NSImage *);
+static void logFavicon(id self, SEL command, NSImage *image) {
+  NSURL *url = [self valueForKey:@"url"];
+  [iconLog addObject:@{@"page": url.absoluteString ?: @"", @"icon": @(image != nil)}];
+  setFavicon(self, command, image);
+}
+static void (*setZoomLevel)(id, SEL, float);
+static void logZoomLevel(id self, SEL command, float level) {
+  [iconLog addObject:@{@"zoom": @(level)}];
+  setZoomLevel(self, command, level);
+}
+static void logFavicons(void) {
+  Method method = class_getInstanceMethod(NSClassFromString(@"ArcWebContents"), NSSelectorFromString(@"setFavicon:"));
+  if (iconLog || !method) return;
+  iconLog = [NSMutableArray new];
+  setFavicon = (void (*)(id, SEL, NSImage *))method_setImplementation(method, (IMP)logFavicon);
+  Method zoom = class_getInstanceMethod(NSClassFromString(@"ArcWebContents"), NSSelectorFromString(@"setZoomLevel:"));
+  if (zoom) setZoomLevel = (void (*)(id, SEL, float))method_setImplementation(zoom, (IMP)logZoomLevel);
+}
+
+// Presses the button with this title in a window, through accessibility as VoiceOver would. Chrome's own dialogs
+// have no AppKit buttons.
+// AppKit's own alerts don't list their buttons to accessibility while they're modal, so look through the views too.
+static BOOL clickButton(NSView *view, NSString *title) {
+  if ([view isKindOfClass:NSButton.class] && [((NSButton *)view).title isEqual:title]) {
+    [(NSButton *)view performClick:nil];
+    // A modal loop stopped from a timer ends only when the next event comes.
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+    return YES;
+  }
+  for (NSView *child in view.subviews) if (clickButton(child, title)) return YES;
+  return NO;
+}
+
+static BOOL pressButton(id element, NSString *title, int depth) {
+  if (!element || depth > 40) return NO;
+  NSString *role = [element respondsToSelector:@selector(accessibilityRole)] ? [element accessibilityRole] : nil;
+  if ([role isEqual:NSAccessibilityButtonRole]) {
+    NSString *name = [element accessibilityTitle] ?: [element accessibilityLabel];
+    if ([name isEqual:title]) return [element accessibilityPerformPress];
+  }
+  if (![element respondsToSelector:@selector(accessibilityChildren)]) return NO;
+  for (id child in [element accessibilityChildren] ?: @[]) if (pressButton(child, title, depth + 1)) return YES;
+  return NO;
+}
+
+// Pages the app gave its browser windows, and copies made by copyDuringChange.
+static NSHashTable *givenPages;
+static NSMutableArray *copies;
+
+static id pageWithAddress(NSString *part) {
+  for (id page in givenPages) if ([[[page valueForKey:@"url"] description] containsString:part]) return page;
+  return nil;
+}
+
+// Gives the next pages Arc hands to a browser window to the wrong one instead: one that has closed, as if it closed just
+// before, or one of another profile.
+static NSDictionary *giveToWrongBrowser(NSInteger pages, BOOL otherProfile) {
+  static void (*give)(id, SEL, id);
+  static NSMutableSet *browsers;
+  static NSInteger left;
+  static BOOL wantsOtherProfile;
+  SEL command = NSSelectorFromString(@"takeOwnershipOfWebContents:");
+  id (^wrongBrowser)(id) = ^id(id right) {
+    for (id browser in browsers) {
+      BOOL open = [[browser valueForKey:@"isInitialized"] boolValue];
+      if (wantsOtherProfile ? open && right && [browser valueForKey:@"context"] != [right valueForKey:@"context"] : !open) return browser;
+    }
+    return nil;
+  };
+  if (!give) {
+    browsers = [NSMutableSet new];
+    givenPages = [NSHashTable weakObjectsHashTable];
+    Method method = class_getInstanceMethod(NSClassFromString(@"ArcBrowser"), command);
+    give = (void (*)(id, SEL, id))method_setImplementation(method, imp_implementationWithBlock(^(id browser, id page) {
+      [browsers addObject:browser];
+      if (page) [givenPages addObject:page];
+      id other = left > 0 ? wrongBrowser(browser) : nil;
+      if (other) left--;
+      give(other ?: browser, command, page);
+    }));
+  }
+  NSInteger before = left;
+  left = pages;
+  wantsOtherProfile = otherProfile;
+  return @{@"left": @(before), @"ready": wrongBrowser(nil) ? @YES : @NO};
+}
+
+// Copies a page the way Arc does for a split view, but while the window's tabs are changing: when the next tab opens.
+static NSDictionary *copyDuringChange(NSString *address) {
+  id page = pageWithAddress(address);
+  __block id observer = [NSNotificationCenter.defaultCenter addObserverForName:@"ArcBrowserTabsChanged" object:nil queue:nil usingBlock:^(NSNotification *change) {
+    if (!observer || ![change.userInfo[@"change"] isEqual:@"inserted"]) return;
+    [NSNotificationCenter.defaultCenter removeObserver:observer];
+    observer = nil;
+    if (!copies) copies = [NSMutableArray new];
+    id copy = ((id (*)(id, SEL))objc_msgSend)(page, NSSelectorFromString(@"clone"));
+    if (copy) [copies addObject:copy];
+  }];
+  return @{@"found": page ? @YES : @NO};
+}
+
+static NSDictionary *browserState(id page) {
+  SEL state = NSSelectorFromString(@"arcmodBrowserState");
+  return ([page respondsToSelector:state] ? ((id (*)(id, SEL))objc_msgSend)(page, state) : nil) ?: @{};
+}
+
+static NSDictionary *answer(NSDictionary *request) {
+  NSString *action = request[@"do"];
+  if ([action isEqual:@"windows"]) {
+    NSMutableArray *windows = [NSMutableArray new];
+    for (NSWindow *window in NSApp.windows) {
+      if (!window.visible || window.frame.size.width < 20 || window.alphaValue == 0) continue;
+      [windows addObject:@{@"number": @(window.windowNumber), @"class": NSStringFromClass(window.class), @"title": window.title ?: @"",
+        @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"attached": @(window.sheetParent != nil || window.parentWindow != nil),
+        @"fullScreen": @((window.styleMask & NSWindowStyleMaskFullScreen) != 0)}];
+    }
+    return @{@"windows": windows};
+  }
+  if ([action isEqual:@"look"]) {
+    NSMutableArray *seen = [NSMutableArray new];
+    for (NSWindow *window in NSApp.windows) {
+      if (!window.visible || window.frame.size.width < 100) continue;
+      [seen addObject:@{@"class": NSStringFromClass(window.class), @"colors": look(window)}];
+    }
+    return @{@"windows": seen};
+  }
+  // How many pixels of the browser window have one strong color. Finds things as small as an icon in the sidebar.
+  if ([action isEqual:@"count"]) {
+    CGImageRef (*capture)(CGRect, uint32_t, uint32_t, uint32_t) = dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    unsigned wanted = 0;
+    [[NSScanner scannerWithString:request[@"color"]] scanHexInt:&wanted];
+    long count = 0;
+    for (NSWindow *window in NSApp.windows) {
+      if (!window.visible || ![NSStringFromClass(window.class) isEqual:@"Arc.BrowserWindow"]) continue;
+      CGImageRef image = capture ? capture(CGRectNull, 1 << 3, (uint32_t)window.windowNumber, 1) : NULL;
+      if (!image) continue;
+      size_t width = CGImageGetWidth(image), height = CGImageGetHeight(image);
+      NSMutableData *pixels = [NSMutableData dataWithLength:width * height * 4];
+      CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+      CGContextRef context = CGBitmapContextCreate(pixels.mutableBytes, width, height, 8, width * 4, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+      CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
+      const uint8_t *bytes = pixels.bytes;
+      for (size_t i = 0; i < width * height; i++)
+        if (abs(bytes[i * 4] - (int)(wanted >> 16 & 255)) < 60 && abs(bytes[i * 4 + 1] - (int)(wanted >> 8 & 255)) < 60 && abs(bytes[i * 4 + 2] - (int)(wanted & 255)) < 60) count++;
+      CGContextRelease(context);
+      CGColorSpaceRelease(space);
+      CGImageRelease(image);
+    }
+    return @{@"pixels": @(count)};
+  }
+  // Saves a picture of the browser window, for a person to look at.
+  if ([action isEqual:@"picture"]) {
+    CGImageRef (*capture)(CGRect, uint32_t, uint32_t, uint32_t) = dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    for (NSWindow *window in NSApp.windows) {
+      if (!window.visible || ![NSStringFromClass(window.class) isEqual:@"Arc.BrowserWindow"]) continue;
+      CGImageRef image = capture ? capture(CGRectNull, 1 << 3, (uint32_t)window.windowNumber, 1) : NULL;
+      if (!image) continue;
+      [[[[NSBitmapImageRep alloc] initWithCGImage:image] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:request[@"file"] atomically:YES];
+      CGImageRelease(image);
+    }
+    return @{};
+  }
+  if ([action isEqual:@"icons"]) {
+    NSArray *seen = iconLog.copy ?: @[];
+    [iconLog removeAllObjects];
+    return @{@"icons": seen};
+  }
+  // Sends a menu command to one window, such as openInCurrentSpace: to the Little Arc window.
+  if ([action isEqual:@"send"]) {
+    SEL command = NSSelectorFromString(request[@"command"]);
+    for (NSWindow *window in NSApp.windows.copy) {
+      if (!window.visible || ![NSStringFromClass(window.class) isEqual:request[@"window"]]) continue;
+      NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"" action:command keyEquivalent:@""];
+      return @{@"sent": @([NSApp sendAction:command to:window from:item] || [window tryToPerform:command with:item])};
+    }
+    return @{@"sent": @NO};
+  }
+  if ([action isEqual:@"clipboard"]) {
+    NSPasteboard *board = testPasteboard(nil, nil);
+    NSDictionary *contents = @{@"types": board.types ?: @[], @"text": [board stringForType:NSPasteboardTypeString] ?: @""};
+    [board clearContents];
+    return contents;
+  }
+  // Runs a script in the first Safari-engine view (WKWebView) on screen, as a page would.
+  if ([action isEqual:@"webkit"]) {
+    NSMutableArray *found = [NSMutableArray new];
+    Class webkit = NSClassFromString(@"WKWebView");
+    NSMutableArray *queue = [NSMutableArray new];
+    for (NSWindow *window in NSApp.windows) if (window.visible && window.contentView) [queue addObject:window.contentView];
+    while (queue.count && !found.count) {
+      NSView *view = queue.firstObject;
+      [queue removeObjectAtIndex:0];
+      if ([view isKindOfClass:webkit] && !view.hiddenOrHasHiddenAncestor) [found addObject:view];
+      [queue addObjectsFromArray:view.subviews];
+    }
+    if (!found.count) return @{@"ran": @NO};
+    ((void (*)(id, SEL, NSString *, id))objc_msgSend)(found.firstObject, NSSelectorFromString(@"evaluateJavaScript:completionHandler:"), request[@"script"], nil);
+    return @{@"ran": @YES};
+  }
+  if ([action isEqual:@"views"]) {
+    NSMutableArray *views = [NSMutableArray new];
+    for (NSWindow *window in NSApp.windows) if (window.visible) countViews(window.contentView, request[@"match"], views);
+    return @{@"views": views};
+  }
+  if ([action isEqual:@"arm"]) {
+    armedItem = request[@"item"];
+    menuItems = nil;
+    menuResult = @"none";
+    return @{};
+  }
+  if ([action isEqual:@"contextMenu"]) return @{@"result": menuResult, @"items": menuItems ?: @[]};
+  if ([action isEqual:@"menuBar"]) {
+    NSMutableArray *items = [NSMutableArray new];
+    walk(askedMenu(request), @"", nil, items);
+    return @{@"items": items};
+  }
+  // The names of the app delegate's own actions that its menus would show greyed out. Reading them from the class covers
+  // every menu, whoever builds it.
+  if ([action isEqual:@"refusedActions"]) {
+    NSMutableArray *refused = [NSMutableArray new];
+    unsigned count = 0;
+    Method *methods = class_copyMethodList(NSClassFromString(@"Arc.AppDelegate"), &count);
+    for (unsigned i = 0; i < count; i++) {
+      const char *types = method_getTypeEncoding(methods[i]);
+      if (!types || (strcmp(types, "v16@0:8") != 0 && strcmp(types, "v24@0:8@16") != 0)) continue;
+      NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"" action:method_getName(methods[i]) keyEquivalent:@""];
+      if (![(id<NSMenuItemValidation>)NSApp.delegate validateMenuItem:item]) [refused addObject:NSStringFromSelector(item.action)];
+    }
+    free(methods);
+    return @{@"methods": @(count), @"refused": refused};
+  }
+  if ([action isEqual:@"press"]) {
+    // After this answer: an item that shows an alert only returns once the alert is closed.
+    NSString *item = request[@"item"];
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{ walk(askedMenu(request), @"", item, nil); });
+    CFRunLoopWakeUp(CFRunLoopGetMain());
+    NSMutableArray *offered = [NSMutableArray new];
+    walk(askedMenu(request), @"", nil, offered);
+    return @{@"pressed": @([offered containsObject:@{@"path": item, @"enabled": @YES}])};
+  }
+  // AppleScript's execute javascript for the front window's active tab, built the way Cocoa builds it from a script's
+  // event and run through Arc's own handler, reducer and engine. A real event can't be used: one the app sends itself
+  // can't wait for a later answer, and one from another process needs permission to control the app.
+  if ([action isEqual:@"executeJavascript"]) {
+    if (!request[@"javascript"]) return javascriptAnswer ?: @{@"done": @NO};
+    javascriptAnswer = nil;
+    if (!resumeCommand) {
+      Method resume = class_getInstanceMethod(NSScriptCommand.class, @selector(resumeExecutionWithResult:));
+      resumeCommand = (void (*)(id, SEL, id))method_setImplementation(resume, (IMP)noteResumedCommand);
+    }
+    NSScriptSuiteRegistry *registry = NSScriptSuiteRegistry.sharedScriptSuiteRegistry;
+    NSScriptClassDescription *application = [NSScriptClassDescription classDescriptionForClass:NSApp.class];
+    NSScriptClassDescription *window = [registry classDescriptionWithAppleEventCode:'WiND'];
+    NSScriptCommandDescription *execute = [registry commandDescriptionWithAppleEventClass:'CrSu' andAppleEventCode:'ExJa'];
+    if (!application || !window || !execute) return @{@"done": @YES, @"error": @"Arc's scripting dictionary isn't loaded"};
+    NSIndexSpecifier *front = [[NSIndexSpecifier alloc] initWithContainerClassDescription:application containerSpecifier:nil key:@"appleScriptWindows" index:0];
+    NSPropertySpecifier *tab = [[NSPropertySpecifier alloc] initWithContainerClassDescription:window containerSpecifier:front key:@"activeTab"];
+    NSScriptCommand *command = [execute createCommandInstance];
+    command.receiversSpecifier = tab;
+    command.arguments = @{@"javascript": request[@"javascript"]};
+    javascriptCommand = command;
+    javascriptStarting = YES;
+    [command executeCommand];
+    javascriptStarting = NO;
+    // Refused or failed at once: the error is on the command already.
+    if (!javascriptAnswer && command.scriptErrorNumber != 0)
+      javascriptAnswer = @{@"done": @YES, @"value": @"", @"error": command.scriptErrorString ?: @"", @"number": @(command.scriptErrorNumber)};
+    return @{@"done": @NO};
+  }
+  if ([action isEqual:@"topSites"]) return @{@"calls": @(topSitesCalls), @"sites": @(topSitesCount)};
+  if ([action isEqual:@"script"]) {
+    // Run inside the app, so it needs no permission to control another app.
+    NSDictionary *error;
+    NSAppleEventDescriptor *value = [[[NSAppleScript alloc] initWithSource:request[@"source"]] executeAndReturnError:&error];
+    return @{@"value": value.stringValue ?: @"", @"error": error[NSAppleScriptErrorMessage] ?: @""};
+  }
+  if ([action isEqual:@"button"]) {
+    for (NSWindow *window in NSApp.windows.copy)
+      if (window.visible && [window.title isEqual:request[@"window"]] && (pressButton(window, request[@"title"], 0) || clickButton(window.contentView, request[@"title"]))) return @{@"pressed": @YES};
+    return @{@"pressed": @NO};
+  }
+  if ([action isEqual:@"misplace"]) return giveToWrongBrowser([request[@"pages"] integerValue], [request[@"to"] isEqual:@"other profile"]);
+  if ([action isEqual:@"copyDuringChange"]) return copyDuringChange(request[@"address"]);
+  if ([action isEqual:@"browserState"]) return @{@"page": browserState(pageWithAddress(request[@"address"])), @"copy": browserState(copies.lastObject)};
+  if ([action isEqual:@"focus"]) {
+    if (!focusWindow(request[@"window"] ?: @"Arc.BrowserWindow")) return @{@"focused": @NO};
+    // With `type`, also puts the keyboard in the window's page, or in its text field with all of its text selected.
+    NSString *type = request[@"type"];
+    if (!type) return @{@"focused": @YES};
+    NSView *view = [type isEqual:@"text"] ? textField(focusedWindow) : shownView(focusedWindow.contentView, ^BOOL(NSView *page) { return [NSStringFromClass(page.class) isEqual:@"RenderWidgetHostViewCocoa"]; });
+    BOOL took = view && [focusedWindow makeFirstResponder:view];
+    if (took && [type isEqual:@"text"]) [NSApp sendAction:@selector(selectAll:) to:focusedWindow.firstResponder from:nil];
+    id answers = [NSApp targetForAction:NSSelectorFromString(@"copyAction:") to:nil from:nil];
+    return @{@"focused": @(took), @"window": NSStringFromClass(focusedWindow.class), @"keyboard": NSStringFromClass(focusedWindow.firstResponder.class) ?: @"", @"copy": answers ? NSStringFromClass([answers class]) : @"nothing"};
+  }
+  if ([action isEqual:@"dismiss"]) dismissDialogs();
+  return @{};
+}
+
+__attribute__((constructor)) static void start(void) {
+  folder = NSProcessInfo.processInfo.environment[@"ARCMOD_PROBE"];
+  // macOS tools that Chromium runs refuse a library like this one, and each refusal would look like a crash.
+  unsetenv("DYLD_INSERT_LIBRARIES");
+  // Chromium's helper processes inherit the library; only the browser itself may use it.
+  if (!folder || ![NSProcessInfo.processInfo.processName isEqual:@"Arc"]) return;
+  method_setImplementation(class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard)), (IMP)testPasteboard);
+  replace(NSMenu.class, NSSelectorFromString(@"_popUpContextMenu:withEvent:forView:withFont:"), (IMP)popUpContextMenu);
+  // Before the app's own code runs: Arc asks for them as soon as its network process connects.
+  watchTopSites();
+  NSTimer *timer = [NSTimer timerWithTimeInterval:.05 repeats:YES block:^(NSTimer *ignored) {
+    logFavicons();
+    NSString *inbox = [folder stringByAppendingPathComponent:@"in"];
+    NSData *data = [NSData dataWithContentsOfFile:inbox];
+    if (!data) return;
+    [NSFileManager.defaultManager removeItemAtPath:inbox error:nil];
+    NSDictionary *request = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    NSMutableDictionary *reply = [answer(request) mutableCopy];
+    reply[@"id"] = request[@"id"];
+    [[NSJSONSerialization dataWithJSONObject:reply options:0 error:nil] writeToFile:[folder stringByAppendingPathComponent:@"out"] atomically:YES];
+  }];
+  // Common modes: answers also come while a menu or dialog is open.
+  [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+}
