@@ -12,6 +12,10 @@ fail() {
 }
 [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Not a release: $tag"
 script="$(mktemp)"
+child=""
 trap 'rm -f "$script"' EXIT
-curl -fsSL -o "$script" "${ARCMOD_INSTALLER_URL:-https://github.com/__REPO__/releases/download/$tag/install.sh}" || fail "The download didn't finish. Check your connection and try again."
-/bin/bash "$script"
+# Cancel in ArcMod: the installer tidies up after itself, so wait for it.
+trap '[ -z "$child" ] || { kill "$child" 2>/dev/null; wait "$child"; }; exit 143' TERM INT HUP
+run() { local status=0; "$@" & child=$!; wait "$child" || status=$?; child=""; return "$status"; }
+run curl -fsSL --connect-timeout 20 --speed-limit 1000 --speed-time 30 -o "$script" "${ARCMOD_INSTALLER_URL:-https://github.com/__REPO__/releases/download/$tag/install.sh}" || fail "The download didn't finish. Check your connection and try again."
+run /bin/bash "$script"

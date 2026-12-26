@@ -17,7 +17,7 @@ A release is a GitHub release tagged `vX.Y.Z` (not a draft or prerelease) with t
 Download upstream's `ArcMod-arm64.dmg` and its `.sha256` into an empty folder, then from `arc/` (about 90 seconds):
 
 ```bash
-bun tools/build-addon.ts --release v1.0.0 --repo OWNER/NAME --dmg <the DMG> --sha256 <its checksum> --out <addon> --keep <apps>
+bun tools/build-addon.ts --release v1.1.0 --repo OWNER/NAME --dmg <the DMG> --sha256 <its checksum> --out <addon> --keep <apps>
 ```
 
 ```bash

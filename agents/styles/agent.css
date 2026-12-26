@@ -1,0 +1,124 @@
+/* The agent's face. */
+
+.za-face {
+  display: block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+
+  & g,
+  & path {
+    transition: transform 0.3s ease-in-out;
+  }
+
+  & .za-face-tilt {
+    transform-origin: 12px 21px;
+    transition: opacity 0.3s;
+  }
+
+  & .za-face-press {
+    transform-origin: 12px 12px;
+  }
+
+  & .za-face-lids {
+    transform-origin: 12px 11px;
+  }
+
+  & .za-face-outline {
+    fill: currentColor;
+    fill-opacity: 0;
+    transition:
+      fill-opacity 0.25s 0.2s,
+      stroke-width 0.3s;
+  }
+
+  & .za-face-zee {
+    opacity: 0;
+    stroke-width: 1.6;
+    transform-origin: 18.6px 4.6px;
+  }
+
+  &[data-pose="watch"] .za-face-gaze { animation: za-watch 9s ease-in-out infinite; }
+  &[data-pose="watch"] .za-face-lids { animation: za-blink 5.3s linear infinite; }
+  &[data-pose="read"] .za-face-gaze { animation: za-read 3.2s linear infinite; }
+  &[data-pose="read"] .za-face-lids { animation: za-blink 3.2s linear infinite; }
+  &[data-pose="click"] .za-face-gaze { animation: za-click 1.27s ease-out; }
+  &[data-pose="click"] .za-face-press { animation: za-tap 0.5s 0.2s; }
+  &[data-pose="type"] .za-face-gaze { animation: za-type 0.72s linear infinite; }
+  &[data-pose="load"] .za-face-gaze { animation: za-load 2.8s ease-in-out infinite; }
+  &[data-pose="load"] .za-face-lids { animation: za-blink 4.1s linear infinite; }
+  &[data-pose="think"] .za-face-gaze { animation: za-think 6.4s ease-in-out infinite; }
+  &[data-pose="think"] .za-face-lids { animation: za-blink 6.4s linear infinite; }
+
+  &[data-pose="hand"] {
+    & .za-face-outline {
+      fill-opacity: 1;
+      stroke-width: 0;
+    }
+
+    & .za-face-lids {
+      opacity: 0;
+      transform: scaleY(0.1);
+    }
+
+    & .za-face-tilt { animation: za-wave 4.68s ease-in-out 0.55s infinite; }
+  }
+
+  &[data-pose="drive"] {
+    & .za-face-press { opacity: 0.6; }
+    & .za-face-gaze { transform: translate(0, 0.6px); }
+    & .za-face-zee { animation: za-snooze 3.8s ease-out 0.5s infinite; }
+  }
+
+  &[data-pose="stuck"] {
+    & .za-face-press { opacity: 0.7; }
+    & .za-face-gaze { transform: translate(-0.46px, 1.6px); }
+    & .za-face-tilt { animation: za-shake 3.82s linear 0.3s infinite; }
+  }
+}
+
+@keyframes za-blink { 0%, 93%, 100% { transform: none; } 96% { transform: scaleY(0.08); } }
+@keyframes za-watch {
+  0%, 18% { transform: translate(-1.4px, 0.1px); }
+  26%, 44% { transform: translate(1.5px, -0.2px); }
+  52%, 72% { transform: translate(-1px, -0.2px); }
+  80%, 94% { transform: translate(1.2px, 0.2px); }
+  100% { transform: translate(-1.4px, 0.1px); }
+}
+@keyframes za-read {
+  0% { transform: translate(-1.84px, -0.6px); }
+  24% { transform: translate(1.84px, -0.6px); }
+  30% { transform: translate(-1.84px, 0); }
+  54% { transform: translate(1.84px, 0); }
+  60% { transform: translate(-1.84px, 0.6px); }
+  84%, 94% { transform: translate(1.84px, 0.6px); }
+  100% { transform: translate(-1.84px, -0.6px); }
+}
+@keyframes za-click { 14%, 68% { transform: translate(1.38px, 0.8px); } 100% { transform: translate(-0.46px, 0); } }
+@keyframes za-tap { 12% { transform: scale(0.78); } 55% { transform: scale(1.07); } 80% { transform: scale(0.98); } }
+@keyframes za-type {
+  0%, 100% { transform: translate(-0.46px, 1.1px); }
+  20% { transform: translate(-0.7px, 1.1px); }
+  45% { transform: translate(-0.2px, 1.1px); }
+  70% { transform: translate(-0.62px, 1.1px); }
+}
+@keyframes za-load { 0%, 18%, 100% { transform: translate(0.58px, -1.5px); } 50%, 68% { transform: translate(-0.58px, -1.5px); } }
+@keyframes za-think { 0%, 31%, 100% { transform: translate(1.04px, -1.1px); } 50%, 81% { transform: translate(-1.04px, -1.1px); } }
+@keyframes za-wave {
+  0%, 14.5%, 100% { transform: none; }
+  3.4% { transform: rotate(-14deg); }
+  7.3% { transform: rotate(10deg); }
+  10.7% { transform: rotate(-5deg); }
+}
+@keyframes za-shake { 0%, 91.6%, 100% { transform: none; } 93.7% { transform: rotate(-4deg); } 95.8% { transform: rotate(4deg); } 97.9% { transform: rotate(-2deg); } }
+@keyframes za-snooze {
+  0% { opacity: 0; transform: scale(0.45); }
+  18% { opacity: 1; }
+  74%, 100% { opacity: 0; transform: translate(1.6px, -5px) scale(1.2); }
+}

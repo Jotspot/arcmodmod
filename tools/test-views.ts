@@ -29,9 +29,9 @@ const test = async (name: string, files: readonly string[], args: readonly strin
 <key>CFBundleName</key><string>${name}</string><key>CFBundleExecutable</key><string>${name}</string><key>CFBundlePackageType</key><string>APPL</string>
 <key>ArcModBuildEngine</key><string>arc-engine</string><key>LSUIElement</key><true/></dict></plist>`);
   const executable = join(contents, "MacOS", name);
-  const frameworks = ["AppKit", "CoreServices", "WebKit", "QuartzCore", "AVFoundation", "CoreMedia", "UniformTypeIdentifiers"].flatMap((framework) => ["-framework", framework]);
+  const frameworks = ["AppKit", "CoreServices", "WebKit", "QuartzCore", "AVFoundation", "CoreMedia", "UniformTypeIdentifiers", "PDFKit", "UserNotifications"].flatMap((framework) => ["-framework", framework]);
   const compile = Bun.spawn(["clang", "-arch", "arm64", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-mmacosx-version-min=13.0", ...frameworks,
-    "-I", join(root, "build"), "-I", local, "-o", executable, ...files], { stderr: "inherit" });
+    "-I", join(root, "build"), "-iquote", local, "-o", executable, ...files], { stderr: "inherit" });
   if (await compile.exited !== 0) return false;
   const run = Bun.spawn([executable, ...args], { stdout: "pipe", stderr: "pipe" });
   const [output, errors, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);

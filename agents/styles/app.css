@@ -1,0 +1,88 @@
+/* The panel itself, and what ArcMod adds to the chat. */
+:root {
+  color-scheme: light dark;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+  cursor: default;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* The card is at the panel's foot; the room around it is for its shadow. */
+#agents-over {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-start: 0;
+  padding: 24px;
+
+  &:empty {
+    display: none;
+  }
+}
+
+.za-its-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 10px;
+}
+
+.za-root .za-its-tab {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 160px;
+  border: 1px solid var(--za-line);
+  font-size: 11.5px;
+
+  & img {
+    width: 14px;
+    height: 14px;
+  }
+
+  & span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.za-root.za-settings {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: light-dark(rgb(250 250 251), rgb(34 34 36));
+
+  & .za-settings-body {
+    flex: 1;
+    min-height: 0;
+    padding: 4px 22px 22px;
+    overflow-y: auto;
+  }
+
+  & h2 {
+    margin: 16px 0 4px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  & .za-setting {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--za-line);
+  }
+
+  & select {
+    max-width: 48%;
+    font: inherit;
+  }
+}

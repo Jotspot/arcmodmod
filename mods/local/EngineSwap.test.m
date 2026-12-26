@@ -21,10 +21,12 @@
 @property (nonatomic) BOOL muted;
 @property (nonatomic, copy) NSString *script;
 @end
+static BOOL gEnginePlays; // the engine's own FairPlay, for the test site
 @implementation ArcWebContents
++ (BOOL)arcmodPlaysFairPlay:(NSURL *)url { return gEnginePlays && [url.host isEqual:@"127.0.0.1"]; }
 - (void)focusPage {}
 - (void)close {}
-- (void)executeJavascript:(NSString *)script completion:(void (^)(id, id))completion { self.script = script; completion(nil, nil); }
+- (void)executeJavascript:(NSString *)script completion:(void (^)(NSString *, BOOL))completion { self.script = script; completion(@"", NO); }
 @end
 @implementation ArcWebContentsNavigationController
 - (id)load:(NSURL *)url initiatorOrigin:(__unused id)origin { self.owner.url = url; return nil; }
@@ -78,6 +80,25 @@ int main(void) {
 		Check(!HasWebKit(large) && !HasWebKit(small), @"back to Chromium, in both tabs");
 		Check([ArcModSafariStreamingSites() isEqual:(@[@"netflix.com", @"spotify.com"])], @"only that site left the list");
 		Check(ArcModEngineInFront(window) == ArcModEngineChromium, @"it can be swapped again");
+		// A site the engine plays itself, such as Netflix with v0.3.0.
+		ArcModSetSafariStreamingSites(@"netflix.com spotify.com 127.0.0.1");
+		gEnginePlays = YES;
+		large.url = small.url = [NSURL URLWithString:@"http://127.0.0.1:9/d"];
+		Turn();
+		Check(!HasWebKit(large) && !HasWebKit(small), @"with FairPlay in the tab, a site on the list stays in Chromium");
+		ArcModSwapEngine(window);
+		Turn();
+		large.url = [NSURL URLWithString:@"http://127.0.0.1:9/e"];
+		small.url = [NSURL URLWithString:@"http://127.0.0.1:9/f"];
+		Turn();
+		Check(HasWebKit(large) && HasWebKit(small), @"swapping it by hand wins, also for the next page and other tabs");
+		ArcModSwapEngine(window);
+		Turn();
+		Check(!HasWebKit(large) && !HasWebKit(small) && [ArcModSafariStreamingSites() containsObject:@"127.0.0.1"], @"swapping back returns to FairPlay in the tab, and it stays on the list");
+		gEnginePlays = NO;
+		ArcModSetSafariStreamingSites(@"netflix.com spotify.com");
+		large.url = small.url = [NSURL URLWithString:@"http://127.0.0.1:9/a"];
+		Turn();
 		large.nativeView.hidden = small.nativeView.hidden = YES;
 		Check(ArcModEngineInFront(window) == ArcModEngineNone, @"hidden pages don't count");
 		large.nativeView.hidden = NO;

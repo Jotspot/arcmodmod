@@ -4,6 +4,9 @@
 #import "AskPage.m"
 #import "WarmAgent.m"
 
+// ServicePolicy.m isn't part of this test.
+bool ArcModShouldBlockHost(const char *host) { (void)host; return false; }
+
 static void Check(BOOL ok, NSString *what) {
 	printf("%s %s\n", ok ? "ok  " : "FAIL", what.UTF8String);
 	if (!ok) exit(1);

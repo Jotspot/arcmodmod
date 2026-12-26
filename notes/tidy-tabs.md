@@ -81,7 +81,7 @@ Arc picks one by length and sets it as the tab's name. A tab that already has a 
   Shift pressed just before is never seen; any scroll event closes the card, also those without movement; and the page's lookup (`0x100568b88`) answers "no link"
   when a text box has the focus or the link is in a web component. While Shift is held, Arc's own listener is asked again a few times, and the lookup also takes
   the link that the browser has under the pointer. Not when the last thing used was the keyboard, so that a capital letter opens nothing.
-- **The "Instant Open" row** (`mods/local/InstantOpenRow.m`) can be hidden: ••• under Instant Links' switch in Settings → Max. The patch at `0x102b1b190` in
+- **The "Instant Open" row** (`mods/local/InstantOpenRow.m`) can be hidden: the gear beside Instant Links' switch in Settings → Max. The patch at `0x102b1b190` in
   `InstantLinksCandidateProvider` asks `ArcModShouldShowInstantOpenRow` through a short bridge in the empty end of `__TEXT` (`0x104153d00`), and takes Arc's own way
   out for "no suggestion" (`0x102b1b3a8`). So nothing is hidden after the fact, and Shift-Return still works. Written by Codex, except the button's place: SwiftUI gives
   no accessibility tree without a client, so the row is known by Arc's fixed order (Tidy Tabs, Instant Links, …; `0x101ffb600`).
@@ -117,6 +117,10 @@ ArcMod keeps Arc's tab and address and does the rest itself. Off unless `ArcModB
   Codex and Antigravity stream too, through `WarmAgent.m`; started cold, as a fallback, they can't, and take 19-20 s.
 - **Page** (`BrowseForMePage.h`): asks `/arcmod?…&from=N` for new events, draws the unfinished JSON as it grows, and shows a quote only if it's on the page it names. A finished search is kept
   for reloading and going back; one nobody watches stops after 30 s.
+- **Follow-up questions:** the box under the report, before “All results”, posts to `/arcmod/ask`, with a header (`X-ArcMod`) that another
+  site's page can't send there. Each is a search of its own: `ArcModFollowUpSearch` has the agent turn the question and what came before
+  into words to search for, new pages are read, and `ArcModWriteFollowUp` writes a report in the first one's format, with the earlier
+  questions and answers as context. It comes as events like the report's, and is kept with it.
 - **Artwork:** `Page()` in `BrowseForMe.m` takes the font (Marlin Soft SQ ExtraBold), the blurred logo and the AskArc app logo used as the favicon from Arc's own bundles.
 - **Report styling:** ArcMod's gradient, title, compact read counter, image carousel, and rounded sections are in `BrowseForMePage.h`. Arc's executable contains the original `AskArcGeneratedPage.swift` HTML components and layered CSS.
 - **Cursors:** Arc's own numbers: from 1000 points out to 150, then off at 1150; 0.65 s apart. The carried card fades at 0.95 s while its favicon moves into the row below the heading. The cursor leaves at 1.15 s.

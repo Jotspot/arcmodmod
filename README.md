@@ -30,11 +30,19 @@ If you’ve been using ArcMod for a while, know that this swaps ArcMod’s login
 
 This is Browse for Me. Type a question, press Tab, and it reads the top results and writes you a page about them. Arc shipped it on iPhone. The Mac app had an unfinished one buried inside, so we dug it up and finished it. It’s a beta, and it did read six pages about cheese for this picture.
 
+When the page is done, there’s a box under it for the next question. It goes off and searches again, reads new pages, and remembers what you asked before.
+
 ## Ask the page
 
 <img src="art/shots/ask.webp" width="100%" alt="Ask on Page answering “where did cheese originate” on Wikipedia, with the sentence it used quoted below the answer.">
 
 Press Command-F and ask. The answer comes with the sentence it’s based on, and Find on Page takes you there. We check each quote against the page before you see it.
+
+## Or have it done
+
+Press Command-J and ask Claude about the page you’re on. Press it again and the chat moves in beside the page, inside the window. Ask for something to be *done*, and it opens tabs of its own, in a folder among your Today tabs, and gets to work: clicking, typing, comparing kettles. You can watch, take over with Command-period, and hand it back when you’ve had enough.
+
+It only works in its own tabs and the page you gave it, and it never reads or types passwords or card numbers. If you’d rather be asked before it submits or buys anything, there’s a setting for that. It’s a beta and still being worked on, off until you turn on Agents in Settings → Max, and needs Claude Code or Antigravity.
 
 ## Peek first
 
@@ -68,7 +76,7 @@ Ours says Ancient Spy. We don’t know why either.
 
 <img src="art/shots/settings.webp" width="100%" alt="The ArcMod tab in Settings, with a purple banner covered in tools and switches for the sidebar badge, the menu, the app icon and the app’s name.">
 
-Extension icons were being drawn a bit too small, so we fixed that. The site settings menu now scrolls when it’s taller than your screen. You can use any picture as the app icon, and import from Dia, Zen, Helium and Yab as well as the usual browsers. Netflix and Spotify play through Safari’s engine, which was ArcMod’s work; we added a menu item that moves any other site over too.
+Extension icons were being drawn a bit too small, so we fixed that. The site settings menu now scrolls when it’s taller than your screen. You can use any picture as the app icon, and import from Dia, Zen, Helium and Yab as well as the usual browsers. If you switch windows while a video is playing, it follows you in a little window. Netflix and Spotify play through Safari’s engine, which was ArcMod’s work; we added a menu item that moves any other site over too.
 
 ## Things you might ask
 
@@ -78,7 +86,7 @@ Extension icons were being drawn a bit too small, so we fixed that. The site set
 
 **Why does my Mac ask about “Arc Safe Storage”?** That’s the Keychain item that unlocks your cookies and saved logins. Choose Always Allow. You’ll be asked again after every update, because we don’t have a paid Apple certificate.
 
-**How do I update it?** ArcMod and Arc Mod Mod are both checked once a day. When we have a new version, Settings and the ArcMod menu offer it. When ArcMod has one, you’ll see that too, but it reaches you through us after we’ve tried our changes on it. That includes security fixes, so there can be a delay.
+**How do I update it?** ArcMod and Arc Mod Mod are both checked once a day. When we have a new version, Settings and the ArcMod menu offer it. When ArcMod has one, you’ll see that too, but it reaches you through us after we’ve tried our changes on it. That includes security fixes, so there can be a delay. If you go to update ArcMod by yourself first, we’ll warn you: it takes our changes out, and things may break until our version is ready.
 
 **Who sees my pages?** We don’t run a server. With an AI feature on, the page or tabs it works on go to the agent you picked, through your own account.
 

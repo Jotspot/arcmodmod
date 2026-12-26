@@ -17,6 +17,7 @@ import { buildImportApp } from "./build-import-app";
 import { runningAt } from "./build-paths";
 import { servicePolicyHeader } from "./service-policy";
 import { shortcutPolicyHeader } from "./shortcut-policy";
+import { writeAgentsHeader } from "./agents-files";
 
 const root = join(import.meta.dir, "..");
 const { values: flags, positionals } = parseArgs({ args: Bun.argv.slice(2), options: { release: { type: "string" }, repo: { type: "string" } }, allowPositionals: true });
@@ -46,22 +47,24 @@ const run = (cmd: string[]): void => {
 mkdirSync(join(root, "build"), { recursive: true });
 writeFileSync(join(root, "build/ArcModServiceHosts.h"), servicePolicyHeader);
 writeFileSync(join(root, "build/ArcModShortcutPolicy.h"), shortcutPolicyHeader);
+await writeAgentsHeader();
 
 const builtDylib = join(root, "build/ArcMod.dylib");
 console.log("==> Compiling ArcMod.dylib...");
 run([
   "clang", "-dynamiclib", "-arch", "arm64", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
   "-mmacosx-version-min=13.0",
-  "-framework", "AppKit", "-framework", "CoreServices", "-framework", "WebKit", "-framework", "QuartzCore", "-framework", "AVFoundation", "-framework", "CoreMedia", "-framework", "UniformTypeIdentifiers",
+  "-framework", "AppKit", "-framework", "CoreServices", "-framework", "WebKit", "-framework", "QuartzCore", "-framework", "AVFoundation", "-framework", "CoreMedia", "-framework", "UniformTypeIdentifiers", "-framework", "PDFKit", "-framework", "UserNotifications",
   "-I", join(root, "build"), ...(release === undefined ? [`-DARCMOD_TOOLS=${JSON.stringify(join(root, "tools"))}`] : []), // where AgentTools.m finds the MCP server
   "-install_name", "@executable_path/../Frameworks/ArcMod.dylib",
   "-o", builtDylib,
   join(root, "mods/hello/ArcMod.m"),
+  join(root, "mods/local/Launch.m"),
   join(root, "mods/local/ServicePolicy.m"),
   join(root, "mods/local/ShortcutPolicy.m"),
   join(root, "mods/local/TidyTabs.m"),
   join(root, "mods/local/SafariStreaming.m"),
-  join(root, "mods/local/ExtensionIconFix.m"), join(root, "mods/local/CommandBarAI.m"), join(root, "mods/local/MaxPane.m"), join(root, "mods/local/MemberCard.m"), join(root, "mods/local/NamePage.m"), join(root, "mods/local/SiteMenuScroll.m"), join(root, "mods/local/InstantLinks.m"), join(root, "mods/local/InstantOpenRow.m"), join(root, "mods/local/BrowseForMe.m"), join(root, "mods/local/LiveCalendar.m"), join(root, "mods/local/CalendarColors.m"), join(root, "mods/local/AskPage.m"), join(root, "mods/local/PageText.m"), join(root, "mods/local/HoverPages.m"), join(root, "mods/local/HoverShift.m"), join(root, "mods/local/AgentTools.m"), join(root, "mods/local/WarmAgent.m"), join(root, "mods/local/BrowserImport.m"), join(root, "mods/local/CustomIcon.m"), join(root, "mods/local/Onboarding.m"), join(root, "mods/local/ReleaseSource.m"),
+  join(root, "mods/local/ExtensionIconFix.m"), join(root, "mods/local/CommandBarAI.m"), join(root, "mods/local/MaxPane.m"), join(root, "mods/local/MemberCard.m"), join(root, "mods/local/NamePage.m"), join(root, "mods/local/SiteMenuScroll.m"), join(root, "mods/local/InstantLinks.m"), join(root, "mods/local/InstantOpenRow.m"), join(root, "mods/local/BrowseForMe.m"), join(root, "mods/local/LiveCalendar.m"), join(root, "mods/local/CalendarColors.m"), join(root, "mods/local/AskPage.m"), join(root, "mods/local/PageText.m"), join(root, "mods/local/HoverPages.m"), join(root, "mods/local/HoverShift.m"), join(root, "mods/local/AgentTools.m"), join(root, "mods/local/WarmAgent.m"), join(root, "mods/local/BrowserImport.m"), join(root, "mods/local/CustomIcon.m"), join(root, "mods/local/Onboarding.m"), join(root, "mods/local/ReleaseSource.m"), join(root, "mods/local/AutoPicture.m"), join(root, "mods/local/Agents.m"), join(root, "mods/local/AgentProcesses.m"), join(root, "mods/local/AgentSidebar.m"), join(root, "mods/local/ThemeRoom.m"),
 ]);
 
 // Everything happens in a copy, which then takes the app's place in one step. If the app is opened while its own files are

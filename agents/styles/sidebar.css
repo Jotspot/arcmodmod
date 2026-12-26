@@ -1,0 +1,1187 @@
+/* What the sidebar and the ⌘J box share. */
+.za-root {
+  --za-line: color-mix(in srgb, currentColor 14%, transparent);
+  --za-soft: color-mix(in srgb, currentColor 8%, transparent);
+  --za-dim: color-mix(in srgb, currentColor 65%, transparent);
+  --za-accent: var(--agents-accent, AccentColor);
+  --za-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  color: light-dark(#1b1b1b, #f2f2f2);
+  font: menu;
+  font-size: 13px;
+  line-height: 1.5;
+
+  & [hidden],
+  &[hidden] {
+    display: none !important;
+  }
+
+  & p {
+    margin: 0;
+  }
+
+  & button {
+    appearance: none;
+    flex: none;
+    min-width: 0;
+    margin: 0;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    transition: background-color 0.12s, opacity 0.12s, scale 0.12s;
+
+    &:active:not(:disabled) {
+      scale: 0.96;
+    }
+
+    &:hover:not(:disabled) {
+      background: var(--za-soft);
+    }
+
+    &:disabled {
+      opacity: 0.4;
+    }
+  }
+
+  & :is(button, textarea, .za-link, .za-grip):focus-visible {
+    outline: 2px solid var(--agents-accent, AccentColor);
+    outline-offset: -1px;
+  }
+
+  & .za-icon {
+    display: block;
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  & .za-icon-stop,
+  & [aria-pressed="true"] .za-icon-pin {
+    fill: currentColor;
+  }
+
+  & .za-icon-button,
+  & .za-line .za-send {
+    padding: 5px;
+  }
+
+  & .za-quiet[aria-pressed="true"],
+  & .za-quiet[aria-expanded="true"] {
+    background: var(--za-line);
+  }
+
+  /* The column's edge is what is grabbed. */
+  & .za-grip {
+    position: absolute;
+    z-index: 3;
+    inset-block: 0;
+    inset-inline-start: 0;
+    width: 6px;
+    cursor: ew-resize;
+    touch-action: none;
+  }
+
+  /* The face in the middle, with the chat's name under it, as in Yab (Sources/Fast/ChatColumn.swift, Apache 2.0). */
+  & .za-head {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex: none;
+    align-items: start;
+    gap: 2px;
+    height: 72px;
+    box-sizing: border-box;
+    padding: 9px 9px 0;
+  }
+
+  & .za-middle {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 0;
+    /* Two buttons on one side and three on the other. */
+    margin-inline-start: 28px;
+  }
+
+  & .za-plate {
+    display: grid;
+    place-content: center;
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    background: light-dark(#fff, #3a3a3d);
+    box-shadow: 0 0 0 1px var(--za-line), 0 2px 8px rgb(0 0 0 / 0.12);
+
+    & .za-face {
+      width: 24px;
+      height: 24px;
+      stroke-width: 1.7;
+    }
+  }
+
+  & .za-about-chat {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    box-sizing: border-box;
+    max-width: 100%;
+    margin-top: -5px;
+    padding: 2px 11px 3px;
+    border-radius: 99px;
+    background: light-dark(rgb(255 255 255 / 0.94), rgb(58 58 61 / 0.94));
+    box-shadow: 0 0 0 1px var(--za-line);
+    line-height: 1.25;
+  }
+
+  & .za-title,
+  & .za-now {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & .za-title {
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  & .za-now {
+    color: var(--za-dim);
+    font-size: 10.5px;
+  }
+
+  &.za-settings .za-head {
+    align-items: center;
+    height: auto;
+    padding-bottom: 4px;
+
+    & .za-title {
+      flex: 1;
+      padding-inline: 5px;
+      font-size: 13px;
+    }
+  }
+
+  & .za-talk {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  & .za-empty {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 0;
+    padding: 20px;
+    overflow: auto;
+    color: var(--za-dim);
+    text-align: center;
+
+    /* Gone at once, or a chat's end is looked for while this still has the room. */
+    &:has(+ .za-transcript:not(:empty)) {
+      display: none;
+    }
+
+    & + .za-transcript:empty {
+      display: none;
+    }
+
+    & > .za-face {
+      width: 40px;
+      height: 40px;
+      margin-bottom: 8px;
+      stroke-width: 1.4;
+      color: light-dark(#1b1b1b, #f2f2f2);
+    }
+  }
+
+  & .za-hello {
+    color: light-dark(#1b1b1b, #f2f2f2);
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  & .za-starts {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+    margin-top: 14px;
+
+    & button {
+      padding: 5px 11px;
+      border-radius: 99px;
+      background: var(--za-soft);
+      color: light-dark(#1b1b1b, #f2f2f2);
+
+      &:hover:not(:disabled) {
+        background: var(--za-line);
+      }
+    }
+  }
+
+  & .za-transcript {
+    flex: 1;
+    min-height: 0;
+    /* What was said goes under the head and fades there. */
+    margin-top: -18px;
+    padding: 30px 14px 14px;
+    mask-image: linear-gradient(transparent 4px, black 30px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+    -webkit-user-select: text;
+    user-select: text;
+    user-select: text;
+  }
+
+  & .za-message + .za-message {
+    margin-top: 16px;
+  }
+
+  & .za-user .za-body {
+    width: fit-content;
+    max-width: 88%;
+    margin-inline-start: auto;
+    padding: 8px 13px;
+    border-radius: 18px 18px 5px;
+    background: color-mix(in srgb, var(--za-accent) 22%, light-dark(#f1f1f3, #3a3a3d));
+    white-space: pre-wrap;
+  }
+
+  & .za-sent {
+    animation: za-fly 0.42s var(--za-ease);
+  }
+
+  & .za-fresh {
+    animation: za-fade 0.45s ease-out both;
+  }
+
+  & .za-error {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: light-dark(rgb(200 40 30 / 0.1), rgb(255 110 100 / 0.16));
+  }
+
+  & .za-note {
+    color: var(--za-dim);
+    font-size: 12px;
+  }
+
+  & .za-permit {
+    margin-top: 10px;
+    padding: 11px 12px;
+    border: 1px solid var(--za-line);
+    border-radius: 10px;
+    background: var(--za-soft);
+
+    & > p:first-child {
+      font-weight: 600;
+    }
+  }
+
+  & .za-details {
+    max-height: 160px;
+    margin-top: 4px;
+    overflow: auto;
+    color: var(--za-dim);
+    white-space: pre-line;
+  }
+
+  & .za-permit-buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+    margin-top: 10px;
+
+    & button {
+      padding-inline: 12px;
+      background: var(--za-line);
+    }
+
+    & :is(.za-yes, .za-back):not(:hover) {
+      background: light-dark(#1b1b1b, #f2f2f2);
+      color: light-dark(#fff, #1b1b1b);
+    }
+  }
+
+  & .za-needs {
+    position: relative;
+
+    &::after {
+      content: "";
+      position: absolute;
+      inset-block-start: 3px;
+      inset-inline-end: 2px;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: light-dark(#d9480f, #ff9248);
+    }
+  }
+
+  & .za-command {
+    display: block;
+    margin-block: 6px;
+  }
+
+  & .za-steps {
+    margin-bottom: 12px;
+    color: var(--za-dim);
+    font-size: 12.5px;
+
+    & > summary {
+      width: fit-content;
+      margin-bottom: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    /* A line down the side, with a dot for each thing it did. */
+    & .za-step {
+      position: relative;
+      margin-inline-start: 4px;
+      padding: 4px 0 4px 16px;
+      border-inline-start: 1px solid var(--za-line);
+
+      & > * + * {
+        margin-top: 8px;
+      }
+    }
+
+    & .za-step-did::before {
+      content: "";
+      position: absolute;
+      inset-inline-start: -4px;
+      top: 10px;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--za-dim);
+    }
+
+    & .za-step-said {
+      color: light-dark(#2b2b2d, #e6e6e8);
+    }
+  }
+
+  & .za-done {
+    display: flex;
+    align-items: center;
+    margin-inline-end: 4px;
+    padding: 4px 6px 4px 11px;
+    border-radius: 99px;
+    background: light-dark(#1b1b1b, #f2f2f2);
+    color: light-dark(#fff, #1b1b1b);
+    font-size: 12px;
+
+    &[hidden] {
+      display: none;
+    }
+
+    & kbd {
+      color: inherit;
+      opacity: 0.6;
+    }
+  }
+
+  & .za-foot {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-inline-start: -5px;
+    color: var(--za-dim);
+
+    & .za-status {
+      padding-inline-start: 8px;
+    }
+  }
+
+  & .za-status {
+    color: var(--za-dim);
+
+    &:has(.za-face) {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+  }
+
+  & .za-body:not(:empty) + .za-status {
+    margin-top: 10px;
+  }
+
+  & .za-assistant .za-body {
+    & > * + * {
+      margin-top: 10px;
+    }
+
+    & :is(h1, h2, h3, h4, h5, h6) {
+      margin-bottom: 0;
+      font-size: 14px;
+      font-weight: 650;
+    }
+
+    & :is(ul, ol) {
+      margin-block-end: 0;
+      padding-inline-start: 20px;
+    }
+
+    & li + li {
+      margin-top: 3px;
+    }
+
+    & p {
+      white-space: pre-line;
+    }
+
+    & blockquote {
+      margin-inline: 0;
+      padding-inline-start: 10px;
+      border-inline-start: 3px solid var(--za-line);
+    }
+
+    & hr {
+      border: 0;
+      border-top: 1px solid var(--za-line);
+    }
+  }
+
+  & code {
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: var(--za-soft);
+    font: 12px/1.5 ui-monospace, monospace;
+  }
+
+  & .za-code {
+    margin-bottom: 0;
+    padding: 9px 11px;
+    border-radius: 8px;
+    background: var(--za-soft);
+    overflow-x: auto;
+
+    & code {
+      padding: 0;
+      background: none;
+      white-space: pre;
+    }
+  }
+
+  & .za-table {
+    overflow-x: auto;
+
+    & table {
+      border-collapse: collapse;
+    }
+
+    & :is(th, td) {
+      padding: 4px 8px;
+      border: 1px solid var(--za-line);
+      overflow-wrap: normal;
+      text-align: start;
+      vertical-align: top;
+    }
+  }
+
+  & .za-link {
+    color: light-dark(#0a58ca, #8ab8ff);
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  & .za-line {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+
+    & .za-gap {
+      flex: 1;
+      align-self: stretch;
+    }
+  }
+
+  & .za-context {
+    display: flex;
+    flex-wrap: wrap;
+    flex: none;
+    gap: 4px;
+    /* Three rows of chips. */
+    max-height: 92px;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+
+  & .za-limit {
+    padding: 2px 6px;
+    color: var(--za-dim);
+    font-size: 12px;
+  }
+
+  /* What "@" opens, with the look of a command bar. */
+  & .za-picker {
+    position: absolute;
+    z-index: 6;
+    inset-inline: 0;
+    box-sizing: border-box;
+    padding: 6px;
+    border-radius: 15px;
+    background: light-dark(rgb(255 255 255), rgb(26 26 26));
+    box-shadow: 0 10px 36px rgb(0 0 0 / 0.3);
+    outline: 1px solid var(--za-line);
+    overflow-y: auto;
+    scrollbar-width: none;
+    animation: za-fade 0.12s ease-out;
+  }
+
+  & .za-picker-none {
+    padding: 10px;
+    color: var(--za-dim);
+  }
+
+  & .za-picker-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    min-height: 40px;
+    padding: 6px 8px;
+    border-radius: 10px;
+
+    &:hover {
+      background: var(--za-soft);
+    }
+
+    &[aria-selected="true"] {
+      background: color-mix(in srgb, light-dark(color-mix(in srgb, white, AccentColor 52.3%), color-mix(in srgb, white, AccentColor 84.2%)) 86%, transparent);
+      color: white;
+
+      & :is(.za-picker-about, .za-picker-space) {
+        color: inherit;
+      }
+
+      & .za-picker-icon {
+        background: rgb(255 255 255 / 0.9);
+        color: #333;
+      }
+    }
+
+    & > .za-icon {
+      flex: none;
+    }
+  }
+
+  & .za-picker-icon {
+    flex: none;
+    display: grid;
+    place-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+
+    & img {
+      width: 16px;
+      height: 16px;
+      fill: currentColor;
+    }
+  }
+
+  & :is(.za-picker-name, .za-picker-about, .za-picker-space) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & .za-picker-name {
+    flex: 0 1 auto;
+    min-width: 40%;
+    font-weight: 500;
+  }
+
+  & .za-picker-about {
+    flex: 1 1 0;
+    min-width: 0;
+    color: var(--za-dim);
+    font-size: 12px;
+  }
+
+  & .za-picker-space {
+    flex: none;
+    max-width: 90px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--za-soft);
+    color: var(--za-dim);
+    font-size: 11px;
+  }
+
+  & .za-chip {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    padding-inline-start: 7px;
+    border-radius: 8px;
+    background: var(--za-soft);
+    font-size: 12px;
+    animation: za-fade 0.2s ease-out;
+
+    & img {
+      flex: none;
+      width: 14px;
+      height: 14px;
+      /* The globe of a site with no icon is drawn in these. */
+      fill: currentColor;
+    }
+
+    & span {
+      max-width: 150px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    & button {
+      padding: 4px 5px;
+      color: var(--za-dim);
+    }
+
+    & .za-icon {
+      width: 11px;
+      height: 11px;
+    }
+  }
+
+  & .za-add {
+    padding: 2px 7px;
+    color: var(--za-dim);
+    font-size: 12px;
+  }
+
+  & .za-about {
+    max-width: 88%;
+    margin-inline-start: auto;
+    padding-inline-end: 4px;
+    overflow: hidden;
+    color: var(--za-dim);
+    font-size: 11px;
+    text-align: end;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & kbd {
+    margin-inline-start: 6px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--za-soft);
+    font: inherit;
+    font-size: 11px;
+  }
+
+  & .za-composer {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0 10px 10px;
+    padding: 7px;
+    border: 1px solid var(--za-line);
+    border-radius: 16px;
+    background: light-dark(rgb(255 255 255 / 0.85), rgb(0 0 0 / 0.22));
+    box-shadow: 0 1px 6px rgb(0 0 0 / 0.06);
+    transition: border-color 0.15s, box-shadow 0.15s;
+
+    &:focus-within {
+      border-color: color-mix(in srgb, currentColor 32%, transparent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 8%, transparent);
+    }
+
+    & .za-input {
+      flex: none;
+      min-height: 30px;
+      padding: 5px 7px;
+    }
+  }
+
+  & .za-input {
+    flex: 1;
+    box-sizing: border-box;
+    min-width: 0;
+    max-height: 200px;
+    margin: 0;
+    padding: 4px 6px;
+    border: 0;
+    outline: none !important;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    resize: none;
+  }
+
+  & :is(.za-mode, .za-model) {
+    padding-inline: 7px;
+    color: var(--za-dim);
+    font-size: 12px;
+  }
+
+  & .za-send:not(:disabled) {
+    background: var(--za-line);
+  }
+
+  & .za-line .za-send {
+    padding: 6px;
+    border-radius: 50%;
+
+    &:not(:disabled) {
+      background: light-dark(#1b1b1b, #f2f2f2);
+      color: light-dark(#fff, #1b1b1b);
+
+      &:hover {
+        opacity: 0.85;
+      }
+    }
+  }
+
+  & .za-history {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    animation: za-fade 0.18s ease-out;
+  }
+
+  & .za-search {
+    margin: 4px 10px 6px;
+    padding: 7px 11px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    outline: none;
+    background: var(--za-soft);
+    color: inherit;
+    font: inherit;
+
+    &:focus {
+      border-color: color-mix(in srgb, currentColor 32%, transparent);
+    }
+  }
+
+  & .za-list {
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+    padding: 0 8px 10px;
+    overflow: auto;
+    list-style: none;
+
+    & .za-day {
+      padding: 12px 8px 4px;
+      color: var(--za-dim);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    & .za-item {
+      position: relative;
+      display: flex;
+      align-items: center;
+      border-radius: 10px;
+
+      &:hover,
+      &:focus-within {
+        background: var(--za-soft);
+      }
+
+      &:has([aria-current]) {
+        background: var(--za-line);
+      }
+
+      /* Over the time, which it takes the place of. */
+      & > button:last-child {
+        position: absolute;
+        inset-inline-end: 6px;
+        opacity: 0;
+
+        &[data-sure] {
+          background: light-dark(#c8281e, #e5534b);
+          color: #fff;
+          font-size: 12px;
+        }
+      }
+
+      &:is(:hover, :focus-within) {
+        & > button:last-child {
+          opacity: 1;
+        }
+
+        & :is(.za-row-when, .za-row-now) {
+          visibility: hidden;
+        }
+      }
+    }
+  }
+
+  & .za-none {
+    padding: 40px 20px;
+    color: var(--za-dim);
+    text-align: center;
+  }
+
+  & .za-row {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 10px 7px 8px;
+    text-align: start;
+
+    &:hover:not(:disabled) {
+      background: none;
+    }
+  }
+
+  & .za-row-icon {
+    flex: none;
+    display: grid;
+    place-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    background: var(--za-soft);
+
+    & img {
+      width: 16px;
+      height: 16px;
+      fill: currentColor;
+    }
+  }
+
+  & .za-row-words {
+    flex: 1;
+    min-width: 0;
+    line-height: 1.35;
+
+    & > span {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  & .za-row-about {
+    color: var(--za-dim);
+    font-size: 11px;
+  }
+
+  & .za-row-when {
+    color: var(--za-dim);
+    font-size: 11px;
+  }
+
+  & .za-row-now {
+    color: light-dark(#b93c07, #ff9248);
+    font-size: 11px;
+  }
+}
+
+#agents-sidebar {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border: 1px solid var(--za-line);
+  border-radius: 10px;
+  background: light-dark(rgb(250 250 251), rgb(34 34 36));
+}
+
+#agents-quick {
+  position: relative;
+  width: 560px;
+  max-height: 560px;
+  padding: 12px;
+  border: 1px solid var(--za-line);
+  /* As the glass behind it (kBoxRound in mods/local/Agents.m). */
+  border-radius: 26px;
+  background: light-dark(rgb(246 246 247), rgb(40 40 42));
+  box-shadow: 0 6px 22px rgb(0 0 0 / 0.28);
+
+  & .za-transcript {
+    flex: 0 1 auto;
+    /* The chat's goes up under its head; here the chips are above it. */
+    margin-top: 0;
+    padding: 12px 6px 8px;
+    mask-image: linear-gradient(transparent, black 12px);
+  }
+
+  & .za-input {
+    flex: none;
+    padding: 8px 6px;
+    font-size: 14px;
+  }
+
+  & .za-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  &.za-working :is(.za-context, .za-input, .za-mode, .za-model, .za-task) {
+    display: none;
+  }
+
+  & .za-quick-foot {
+    display: flex;
+    flex: none;
+    gap: 4px;
+    margin-top: 2px;
+
+    & > :first-child {
+      margin-inline-end: auto;
+    }
+  }
+
+  & .za-send {
+    background: var(--za-line);
+  }
+}
+
+/* The chat as Yab has it (Sources/Fast/ChatColumn.swift, ChatComposer.swift and ChatMotion.swift, Apache 2.0): round buttons beside the face,
+   messages in bubbles with a tail, and one line to write in. */
+#agents-sidebar {
+  --za-plate: light-dark(#fff, #3a3a3d);
+  --za-bubble: light-dark(#e9e9eb, #3b3b3e);
+
+  & .za-head {
+    gap: 6px;
+    height: 112px;
+    padding: 16px 12px 0;
+
+    & > .za-icon-button {
+      display: grid;
+      place-content: center;
+      width: 36px;
+      height: 36px;
+      margin-top: 4px;
+      padding: 0;
+      border-radius: 50%;
+      background: var(--za-plate);
+      box-shadow: 0 0 0 1px var(--za-line), 0 1px 4px rgb(0 0 0 / 0.06);
+    }
+
+    & .za-icon-dots {
+      stroke-width: 2.4;
+    }
+  }
+
+  & .za-middle {
+    margin-inline-start: 0;
+  }
+
+  & .za-plate {
+    width: 44px;
+    height: 44px;
+    background: var(--za-plate);
+
+    & .za-face {
+      width: 28px;
+      height: 28px;
+    }
+  }
+
+  & .za-about-chat {
+    z-index: 1;
+    margin-top: 3px;
+    padding: 4px 13px 5px;
+    background: var(--za-plate);
+  }
+
+  & .za-name {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    max-width: 100%;
+
+    & .za-icon {
+      flex: none;
+      width: 11px;
+      height: 11px;
+      color: var(--za-dim);
+    }
+  }
+
+  & .za-title {
+    font-size: 13px;
+  }
+
+  & .za-now {
+    font-size: 11px;
+  }
+
+  & .za-transcript {
+    margin-top: -26px;
+    padding: 38px 16px 14px;
+    mask-image: linear-gradient(transparent 6px, black 38px);
+  }
+
+  & .za-user .za-body,
+  & .za-assistant .za-body:not(:empty) {
+    position: relative;
+    box-sizing: border-box;
+    width: fit-content;
+    max-width: calc(100% - 36px);
+    padding: 8px 13px;
+    border-radius: 18px;
+
+    &::after {
+      content: "";
+      position: absolute;
+      inset-block-end: -5px;
+      width: 22px;
+      height: 17px;
+      background: inherit;
+      clip-path: path("M0 10C9 13.500 16 17 21 17C20.500 11 19.500 7 19.500 0Z");
+    }
+  }
+
+  & .za-user .za-body {
+    background: var(--za-accent);
+    color: #fff;
+
+    &::after {
+      right: -2px;
+    }
+  }
+
+  & .za-assistant .za-body:not(:empty) {
+    max-width: calc(100% - 12px);
+    background: var(--za-bubble);
+
+    &::after {
+      left: -2px;
+      transform: scaleX(-1);
+    }
+  }
+
+  & .za-foot {
+    margin-top: 10px;
+  }
+
+  & .za-composer {
+    gap: 6px;
+    padding: 6px;
+    border-radius: 20px;
+    background: var(--za-plate);
+  }
+
+  & .za-line {
+    align-items: end;
+    gap: 4px;
+
+    & .za-input {
+      flex: 1;
+      min-height: 28px;
+      padding: 4px 4px;
+      font-size: 13.5px;
+    }
+
+    & .za-icon-button,
+    & .za-send {
+      display: grid;
+      place-content: center;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border-radius: 50%;
+    }
+
+    & .za-send:not(:disabled) {
+      background: var(--za-accent);
+      color: #fff;
+    }
+
+    & .za-done {
+      min-height: 28px;
+      background: var(--za-accent);
+      color: #fff;
+
+      &[hidden] {
+        display: none;
+      }
+    }
+
+    & .za-task[hidden] {
+      display: none;
+    }
+  }
+}
+
+#agents-quick {
+  & .za-send:not(:disabled),
+  & .za-done {
+    border-radius: 99px;
+    background: var(--za-accent);
+    color: #fff;
+  }
+
+  & .za-send {
+    padding-inline: 12px;
+  }
+
+  & .za-chip {
+    border-radius: 99px;
+  }
+
+  & .za-input {
+    font-size: 15px;
+  }
+}
+
+/* On Liquid Glass, which ArcMod puts behind the page: only a tint of its own, deep enough to read on. */
+.za-glass {
+  & #agents-sidebar {
+    --za-plate: light-dark(rgb(255 255 255 / 0.62), rgb(255 255 255 / 0.11));
+
+    border-color: transparent;
+    background: light-dark(rgb(255 255 255 / 0.7), rgb(28 28 28 / 0.7));
+  }
+
+  & #agents-quick {
+    border-color: transparent;
+    background: light-dark(rgb(255 255 255 / 0.6), rgb(28 28 28 / 0.6));
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.14);
+  }
+
+  & #agents-sidebar :is(.za-plate, .za-about-chat, .za-composer, .za-head > .za-icon-button) {
+    backdrop-filter: blur(16px) saturate(1.5);
+    box-shadow: inset 0 0 0 0.5px light-dark(rgb(255 255 255 / 0.9), rgb(255 255 255 / 0.22)), 0 1px 5px rgb(0 0 0 / 0.1);
+  }
+}
+
+@keyframes za-fly { from { transform: translateY(70px) scale(0.96); opacity: 0; } }
+@keyframes za-fade { from { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .za-root :is(.za-sent, .za-fresh, .za-chip) {
+    animation: none;
+  }
+}

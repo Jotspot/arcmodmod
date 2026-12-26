@@ -32,6 +32,27 @@ new=""
 app=""
 stage="The download didn't finish. Check your connection and try again."
 
+child=""   # the step that's running now, so a stop doesn't wait for it
+# Runs a long step so that a signal is handled at once. Bash otherwise waits for the step to end first.
+run() {
+  local status=0
+  "$@" &
+  child=$!
+  wait "$child" || status=$?
+  child=""
+  return "$status"
+}
+# Cancel in ArcMod sends SIGTERM. Whoever stopped it knows, so there's no alert.
+stop() {
+  trap '' TERM INT HUP
+  [ -n "$child" ] && kill "$child" 2>/dev/null && wait "$child" 2>/dev/null || true
+  child=""; reported=1; failed=1
+  if [ -n "$updating" ]; then say "ARCMOD-UPDATE-CANCELLED"; else say "Stopped. Nothing was installed."; fi
+  exit 143
+}
+# A download that can't connect, or gets less than 1 KB/s for 30 s, ends instead of waiting forever.
+download() { run curl -fL --connect-timeout 20 --speed-limit 1000 --speed-time 30 --progress-bar "$@"; }
+
 spinner=""
 # spin <what's happening>: in a Terminal, says so with a spinner, because copying and signing take a while. hush stops it.
 spin() {
@@ -82,11 +103,12 @@ EOF
 fail() { failed=1; say "$*"; report "$*"; exit 1; }
 cleanup() {
   local status=$?
+  trap '' TERM INT HUP   # or a second Cancel would leave some of this behind
   hush
   [ -n "$mounted" ] && hdiutil detach -quiet "$mounted" 2>/dev/null || true
   [ -n "$new" ] && rm -rf "$new"
   [ -n "$work" ] && rm -rf "$work"
-  [ -n "$lock" ] && rmdir "$lock" 2>/dev/null || true
+  [ -n "$lock" ] && [ "$(readlink "$lock" 2>/dev/null)" = "$$" ] && rm -f "$lock"
   if [ "$status" -ne 0 ]; then
     [ -n "$failed" ] || { say "$stage"; report "$stage"; }
   fi
@@ -121,7 +143,7 @@ use_installed() {
 
 download_base() {
   say "Downloading ArcMod $BASE…"
-  curl -fL --progress-bar -o "$work/ArcMod.dmg" "$base_url"
+  download -o "$work/ArcMod.dmg" "$base_url"
   spin "checking the download"
   [ "$(sha "$work/ArcMod.dmg")" = "$BASE_SHA" ] || fail "ArcMod's download doesn't match its checksum, so nothing was installed."
   stage="ArcMod's disk image couldn't be opened, so nothing was installed."
@@ -131,7 +153,7 @@ download_base() {
   [ -d "$mounted/ArcMod.app" ] || fail "The disk image has no ArcMod.app, so nothing was installed."
   stage="Copying ArcMod failed, so nothing was changed. Is the disk full?"
   spin "copying ArcMod"
-  ditto --noqtn "$mounted/ArcMod.app" "$new"
+  run ditto --noqtn "$mounted/ArcMod.app" "$new"
   strip "$new"
   [ "$(code_sha "$new/Contents/MacOS/Arc")" = "$CODE_SHA" ] || fail "This ArcMod isn't the one the tweaks were made for, so nothing was installed."
 }
@@ -177,10 +199,24 @@ swap() {
   fi
 }
 
+# One at a time. The lock is a link to its owner's process ID, so one left by an installer that was killed doesn't count.
+take_lock() {
+  local path="${TMPDIR:-/tmp}/arcmod-addon.owner" owner
+  for _ in 1 2 3; do
+    if ln -sh "$$" "$path" 2>/dev/null; then lock="$path"; return 0; fi
+    owner="$(readlink "$path" 2>/dev/null || true)"
+    if [ "$owner" != "$$" ]; then
+      case "$(ps -ww -o command= -p "${owner:-0}" 2>/dev/null || true)" in *bash*) break ;; esac
+    fi
+    rm -f "$path"
+  done
+  fail "An install or update is already running."
+}
+
 main() {
   local dest last="$HOME/Library/Application Support/ArcMod/User Data/Last Version" major
   trap cleanup EXIT
-  trap 'exit 1' INT TERM HUP
+  trap stop INT TERM HUP
   [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || fail "ArcMod needs a Mac with Apple Silicon."
   if [ -n "$updating" ]; then
     app="${ARCMOD_APP:?}"
@@ -199,14 +235,12 @@ main() {
     major="$(cut -d. -f1 < "$last" | tr -cd 0-9)"
     [ "${major:-0}" -le "$ENGINE_MAJOR" ] || fail "Your ArcMod data is from a newer browser engine ($major) than these tweaks have ($ENGINE_MAJOR), and opening it could lose data. Wait for their next release."
   fi
-  # One at a time.
-  lock="${TMPDIR:-/tmp}/arcmod-update.lock"
-  mkdir "$lock" 2>/dev/null || { lock=""; fail "An install or update is already running. If it isn't, delete ${TMPDIR:-/tmp}/arcmod-update.lock and try again."; }
+  take_lock
   work="$(mktemp -d)"
   new="$(dirname "$app")/.ArcMod-update.$$.app"
 
   say "Downloading the tweaks (__RELEASE__)…"
-  curl -fL --progress-bar -o "$work/addon.tar.xz" "$addon_url"
+  download -o "$work/addon.tar.xz" "$addon_url"
   spin "opening the tweaks"
   [ "$(sha "$work/addon.tar.xz")" = "$ADDON_SHA" ] || fail "The tweaks' download doesn't match its checksum, so nothing was installed."
   mkdir "$work/addon"
@@ -218,21 +252,25 @@ main() {
   add_tweaks
 
   if [ -n "$updating" ]; then
-    # The update is ready, so now ArcMod can close (it watches for this line). If it stays open for 10 minutes, nothing changes.
+    # The update is ready, so now ArcMod can close (it watches for this line). The user may leave it for when they
+    # quit ArcMod themselves, so this waits up to a day. After that, nothing changes.
     say "ARCMOD-UPDATE-READY"
-    for _ in $(seq 1 600); do kill -0 "$updating" 2>/dev/null || break; sleep 1; done
+    for _ in $(seq 1 86400); do kill -0 "$updating" 2>/dev/null || break; sleep 1; done
     kill -0 "$updating" 2>/dev/null && fail "ArcMod stayed open, so the update wasn't installed."
-    closed=1
     sleep 1
+    # Quit during the download and opened again, for example.
+    running && fail "ArcMod was opened while the update was on its way, so nothing was installed. Update again and leave it closed until it opens by itself."
+    closed=1
   else
     running && fail "ArcMod was opened meanwhile, so nothing was changed. Quit it and run this again."
   fi
+  trap '' TERM INT HUP   # nothing stops it halfway
   swap
   if [ -z "$updating" ]; then
     say "Recombobulated. ArcMod is in $(dirname "$app"), and it's opening now."
     say "macOS will ask to let ArcMod use \"Arc Safe Storage\": choose Always Allow."
   fi
-  launch
+  if [ -n "${ARCMOD_LATER:-}" ] && [ -e "$ARCMOD_LATER" ]; then rm -f "$ARCMOD_LATER"; else launch; fi   # they quit it to be done with it
 }
 
 # Last, so a download that's cut off runs nothing.

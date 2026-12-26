@@ -17,6 +17,16 @@ static BOOL Newer(NSArray<NSNumber *> *a, NSArray<NSNumber *> *b) {
 	return NO;
 }
 
+// GitHub's Markdown without its marks, for a plain text view.
+static NSString *PlainNotes(id body) {
+	if (![body isKindOfClass:NSString.class]) return nil;
+	NSString *text = [body stringByReplacingOccurrencesOfString:@"\r" withString:@""];
+	for (NSArray<NSString *> *rule in @[@[@"(?s)```.*?```", @""], @[@"!\\[[^\\]]*\\]\\([^)]*\\)", @""], @[@"\\[([^\\]]*)\\]\\([^)]*\\)", @"$1"], @[@"(?m)^#+ *", @""], @[@"(?m)^[-*] +", @"\u2022 "], @[@"\\*\\*|`", @""], @[@"\n{3,}", @"\n\n"]])
+		text = [text stringByReplacingOccurrencesOfString:rule[0] withString:rule[1] options:NSRegularExpressionSearch range:NSMakeRange(0, text.length)];
+	text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+	return text.length > 8000 ? [[text substringToIndex:[text rangeOfComposedCharacterSequenceAtIndex:8000].location] stringByAppendingString:@"\u2026"] : text.length ? text : nil;
+}
+
 @implementation ArcModReleaseSource {
 	NSString *_repository;
 }
@@ -52,7 +62,7 @@ static BOOL Newer(NSArray<NSNumber *> *a, NSArray<NSNumber *> *b) {
 - (BOOL)readReleases:(id)releases {
 	if (![releases isKindOfClass:NSArray.class]) return NO;
 	NSArray<NSNumber *> *newest = Parts(_version, NO);
-	NSString *available;
+	NSString *available, *notes;
 	NSURL *page;
 	for (NSDictionary *release in releases) {
 		if (![release isKindOfClass:NSDictionary.class] || [release[@"draft"] isEqual:@YES] || [release[@"prerelease"] isEqual:@YES]) continue;
@@ -60,10 +70,12 @@ static BOOL Newer(NSArray<NSNumber *> *a, NSArray<NSNumber *> *b) {
 		if (!parts || !Newer(parts, newest)) continue;
 		newest = parts;
 		available = release[@"tag_name"];
+		notes = PlainNotes(release[@"body"]);
 		page = Matching(release[@"html_url"], @"\\Ahttps://github\\.com/") ? [NSURL URLWithString:release[@"html_url"]] : nil;
 	}
 	self.available = available;
 	self.availablePage = page;
+	self.notes = notes;
 	return YES;
 }
 @end

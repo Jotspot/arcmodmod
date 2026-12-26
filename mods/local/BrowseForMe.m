@@ -51,6 +51,9 @@ static NSURLSession *Session(NSTimeInterval seconds) {
 	return [NSURLSession sessionWithConfiguration:configuration];
 }
 static NSArray<NSArray<NSString *> *> *WebResults(NSString *search) {
+#ifdef ARCMOD_BROWSE_TEST
+	return ArcModAgentSearch(search);
+#endif
 	NSURLComponents *address = [NSURLComponents componentsWithString:@"https://html.duckduckgo.com/html/"];
 	address.queryItems = @[[NSURLQueryItem queryItemWithName:@"q" value:search]];
 	address.percentEncodedQuery = [address.percentEncodedQuery stringByReplacingOccurrencesOfString:@"+" withString:@"%2B"];
@@ -69,8 +72,15 @@ static NSArray<NSArray<NSString *> *> *WebResults(NSString *search) {
 	return results.count ? results : ArcModAgentSearch(search);
 }
 
+static NSDictionary *Results(NSArray<NSArray<NSString *> *> *results) {
+	NSMutableArray *pages = [NSMutableArray new];
+	for (NSArray<NSString *> *result in results) [pages addObject:@{@"title": result[0], @"url": result[1]}];
+	return @{@"k": @"results", @"pages": pages};
+}
+
 #pragma mark - A search
 
+static const NSUInteger kQuestionCharacters = 2000, kTurnsKept = 6;
 static const NSUInteger kPagesRead = 6, kPageCharacters = 12000, kPageBytes = 4000000;
 static const NSTimeInterval kReadSeconds = 3.5, kAbandonedSeconds = 30, kCoverFadeSeconds = 0.35;
 
@@ -111,6 +121,8 @@ static BOOL CoverMatchesPage(NSView *cover, NSView *page) {
 /// The tab went elsewhere.
 - (void)stopCovering;
 - (void)revealReport;
+/// Asks about the finished report. Its answer comes with the events. An empty question stops the one being answered.
+- (void)ask:(NSString *)question;
 /// Calls back with the events after the first `from`, as JSON: at once when there are some, or else when there are, or after a while with none.
 - (void)eventsFrom:(NSUInteger)from then:(void (^)(NSString *json))answer;
 @end
@@ -125,10 +137,16 @@ static BOOL CoverMatchesPage(NSView *cover, NSView *page) {
 	ArcModBrowseCursorView *_cursorView;
 	NSArray<NSDictionary *> *_cursorResults; // still to be brought in
 	NSUInteger _round; // goes up when it's started over; what an earlier round still sends is dropped
+	NSMutableString *_written;                                // the report
+	NSMutableSet<NSString *> *_read;                          // the pages that were given to an agent
+	NSMutableArray<NSDictionary<NSString *, NSString *> *> *_talk; // questions and their answers
+	void (^_cancelAnswer)(void);
+	NSUInteger _question;                                     // the number of the last one
+	BOOL _answering;
 	BOOL _running, _whole, _wantsCover, _watchingCover, _cursorReady, _cursorPlaying, _cursorsShown, _revealRequested, _triedDirectCover;
 }
 - (instancetype)initWithSearch:(NSString *)search {
-	if ((self = [super init])) { _search = search; _events = [NSMutableArray new]; _waiting = [NSMutableArray new]; }
+	if ((self = [super init])) { _search = search; _events = [NSMutableArray new]; _waiting = [NSMutableArray new]; _written = [NSMutableString new]; _talk = [NSMutableArray new]; _read = [NSMutableSet new]; }
 	return self;
 }
 - (void)removeCursorView {
@@ -311,6 +329,8 @@ static BOOL CoverMatchesPage(NSView *cover, NSView *page) {
 			[self playCursorsWhenReady];
 		}
 		[self->_events addObject:event];
+		[self note:event];
+		if ([event[@"k"] isEqual:@"text"]) [self->_written appendString:event[@"t"]];
 		if ([event[@"k"] isEqual:@"done"]) self->_whole = YES;
 		if ([@[@"done", @"failed"] containsObject:event[@"k"]]) {
 			self->_running = NO;
@@ -323,9 +343,84 @@ static BOOL CoverMatchesPage(NSView *cover, NSView *page) {
 				});
 			}
 		}
-		NSArray<void (^)(void)> *waiting = [self->_waiting copy];
-		[self->_waiting removeAllObjects];
-		for (void (^reply)(void) in waiting) reply();
+		[self tellPage];
+	});
+}
+- (void)note:(NSDictionary *)event {
+	if ([event[@"k"] isEqual:@"read"]) [_read addObject:event[@"url"]];
+}
+- (void)tellPage {
+	NSArray<void (^)(void)> *waiting = [_waiting copy];
+	[_waiting removeAllObjects];
+	for (void (^reply)(void) in waiting) reply();
+}
+
+- (void)ask:(NSString *)question {
+	question = [question stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+	if (!question.length) {
+		if (_cancelAnswer) _cancelAnswer();
+		return;
+	}
+	if (!_whole || _answering) return;
+	if (question.length > kQuestionCharacters) question = [question substringWithRange:[question rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, kQuestionCharacters)]];
+	NSNumber *number = @(++_question);
+	NSUInteger round = _round;
+	_answering = YES;
+	_asked = CFAbsoluteTimeGetCurrent();
+	[_events addObject:@{@"k": @"asked", @"n": number, @"t": question}];
+	[self tellPage];
+	[self watchAnswer:number];
+	NSArray *talk = _talk.count > kTurnsKept ? [_talk subarrayWithRange:NSMakeRange(_talk.count - kTurnsKept, kTurnsKept)] : _talk;
+	NSArray *earlier = [@[@{@"question": _search, @"answer": [_written copy]}] arrayByAddingObjectsFromArray:talk];
+	NSSet<NSString *> *known = [_read copy];
+	void (^say)(NSDictionary *) = ^(NSDictionary *event) {
+		NSMutableDictionary *numbered = [event mutableCopy];
+		numbered[@"n"] = number;
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (round != self->_round) return;
+			[self note:event];
+			[self->_events addObject:numbered];
+			[self tellPage];
+		});
+	};
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		__block BOOL stopped = NO;
+		void (^begun)(void (^)(void)) = ^(void (^cancel)(void)) {
+			dispatch_async(dispatch_get_main_queue(), ^{
+				if (stopped) cancel();
+				else self->_cancelAnswer = ^{ stopped = YES; cancel(); };
+			});
+		};
+		NSMutableString *written = [NSMutableString new];
+		NSString *search = ArcModFollowUpSearch(earlier, question, begun);
+		BOOL whole = NO;
+		NSArray<NSArray<NSString *> *> *results = @[];
+		if (!stopped) {
+			// Pages that weren't read before come first.
+			NSPredicate *new = [NSPredicate predicateWithBlock:^BOOL(NSArray<NSString *> *result, __unused NSDictionary *bindings) { return ![known containsObject:result[1]]; }];
+			NSArray *found = WebResults(search);
+			results = [[found filteredArrayUsingPredicate:new] arrayByAddingObjectsFromArray:[found filteredArrayUsingPredicate:[NSCompoundPredicate notPredicateWithSubpredicate:new]]];
+			say(Results(results));
+		}
+		NSString *pages = stopped ? @"" : [self read:results say:say];
+		if (!stopped) {
+			say(@{@"k": @"writing"});
+			whole = ArcModWriteFollowUp(earlier, question, pages, ^(NSString *json) { [written appendString:json]; say(@{@"k": @"text", @"t": json}); }, begun);
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{
+			self->_answering = NO;
+			self->_cancelAnswer = nil;
+			if (whole && round == self->_round) [self->_talk addObject:@{@"question": question, @"answer": [written copy]}];
+			say(whole ? @{@"k": @"done"} : @{@"k": @"failed", @"why": stopped ? @"Stopped." : @"The agent couldn’t answer this. Check Settings → Max, then ask again."});
+		});
+	});
+}
+// As with a search: nobody waits for an answer whose tab is gone.
+- (void)watchAnswer:(NSNumber *)number {
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+		if (!self->_answering || number.unsignedIntegerValue != self->_question) return;
+		if (CFAbsoluteTimeGetCurrent() - self->_asked < kAbandonedSeconds) return [self watchAnswer:number];
+		if (self->_cancelAnswer) self->_cancelAnswer();
 	});
 }
 // The tab was closed, or shows something else by now: nobody waits for this any more.
@@ -342,15 +437,16 @@ static BOOL CoverMatchesPage(NSView *cover, NSView *page) {
 	NSUInteger round = ++_round;
 	_running = YES;
 	[_events removeAllObjects];
+	[_talk removeAllObjects];
+	[_read removeAllObjects];
+	[_written setString:@""];
 	[self watchRound:round];
 	NSString *search = _search;
 	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
 		NSDate *started = NSDate.date;
 		NSArray<NSArray<NSString *> *> *results = WebResults(search);
-		NSMutableArray *found = [NSMutableArray new];
-		for (NSArray<NSString *> *result in results) [found addObject:@{@"title": result[0], @"url": result[1]}];
-		[self add:@{@"k": @"results", @"pages": found} round:round];
-		NSString *pages = [self read:results round:round];
+		[self add:Results(results) round:round];
+		NSString *pages = [self read:results say:^(NSDictionary *event) { [self add:event round:round]; }];
 		Log([NSString stringWithFormat:@"read %lu characters in %.1f s", (unsigned long)pages.length, -started.timeIntervalSinceNow]);
 		[self add:@{@"k": @"writing"} round:round];
 		BOOL whole = ArcModWriteReport(search, pages, ^(NSString *json) { [self add:@{@"k": @"text", @"t": json} round:round]; }, ^(void (^cancel)(void)) {
@@ -364,7 +460,7 @@ static BOOL CoverMatchesPage(NSView *cover, NSView *page) {
 	});
 }
 // The first pages' words, for the agent. Slow ones are left out.
-- (NSString *)read:(NSArray<NSArray<NSString *> *> *)results round:(NSUInteger)round {
+- (NSString *)read:(NSArray<NSArray<NSString *> *> *)results say:(void (^)(NSDictionary *event))say {
 	NSURLSession *session = Session(kReadSeconds);
 	dispatch_group_t all = dispatch_group_create();
 	NSMutableDictionary<NSNumber *, NSString *> *texts = [NSMutableDictionary new];
@@ -380,7 +476,7 @@ static BOOL CoverMatchesPage(NSView *cover, NSView *page) {
 			if (text.length > 200) {
 				if (text.length > kPageCharacters) text = [text substringWithRange:[text rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, kPageCharacters)]];
 				@synchronized (texts) { texts[@(i)] = [NSString stringWithFormat:@"<page url='%@'>\n%@\n</page>\n", [address stringByReplacingOccurrencesOfString:@"'" withString:@"%27"], text]; }
-				[self add:@{@"k": @"read", @"url": address, @"text": text, @"image": ArcModPagePicture(html, response.URL ?: url).absoluteString ?: @""} round:round];
+				say(@{@"k": @"read", @"url": address, @"text": text, @"image": ArcModPagePicture(html, response.URL ?: url).absoluteString ?: @""});
 			}
 			dispatch_group_leave(all);
 		}] resume];
@@ -566,6 +662,11 @@ static void Reply(id<ArcModPageTools> tools, NSString *request, NSString *type, 
 		else if (body && page) Log(@"the page was given to the tab");
 	} error:NULL];
 }
+static NSString *Header(NSDictionary *request, NSString *name) {
+	NSDictionary *headers = [request[@"headers"] isKindOfClass:NSDictionary.class] ? request[@"headers"] : @{};
+	for (NSString *each in headers) if ([each caseInsensitiveCompare:name] == NSOrderedSame) return headers[each];
+	return nil;
+}
 static void Answer(id<ArcModPageTools> tools, ArcModBrowseTab *tab, NSString *payload) {
 	if (!NSThread.isMainThread) {
 		__weak id<ArcModPageTools> weakTools = tools;
@@ -589,6 +690,13 @@ static void Answer(id<ArcModPageTools> tools, ArcModBrowseTab *tab, NSString *pa
 	// The engine calls a page's fetch() "XHR".
 	else if (browse && [url.path isEqual:@"/arcmod/reveal"] && ![paused[@"resourceType"] isEqual:@"Document"] && [paused[@"request"][@"method"] isEqual:@"POST"]) {
 		[browse revealReport];
+		Reply(tools, request, @"application/json", @"[]");
+	}
+	// The header is one that another site's page couldn't send here: the browser would ask first, and that is refused.
+	else if (browse && browse == tab.currentSearch && [url.path isEqual:@"/arcmod/ask"] && ![paused[@"resourceType"] isEqual:@"Document"] && [paused[@"request"][@"method"] isEqual:@"POST"]
+		&& [Header(paused[@"request"], @"X-ArcMod") isEqual:@"ask"]) {
+		id question = paused[@"request"][@"postData"];
+		[browse ask:[question isKindOfClass:NSString.class] ? [question stringByRemovingPercentEncoding] : @""];
 		Reply(tools, request, @"application/json", @"[]");
 	}
 	else if (browse && [url.path isEqual:@"/arcmod"] && ![paused[@"resourceType"] isEqual:@"Document"]) {

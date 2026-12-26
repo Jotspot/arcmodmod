@@ -1,5 +1,7 @@
 #import "MaxPane.h"
+#import "AgentsPage.h"
 #import "AgentTools.h"
+#import "Agents.h"
 #import "CommandBarAI.h"
 #import "TidyTabs.h"
 #import "BrowseForMe.h"
@@ -12,7 +14,7 @@
 // which features it lists (tools/patch-local-mode.ts). ArcMod's options go below them, in the same scroll view, in place of
 // Arc's footer, which says that data goes to its AI partners. Sizes and spacing are measured from Arc's rows.
 
-static const CGFloat kCardInset = 64, kCardWidth = 556, kCardGap = 24, kRowInset = 10;
+static const CGFloat kCardInset = 64, kCardWidth = 556, kCardGap = 24, kRowInset = 10, kGear = 16, kGearGap = 5;
 
 // The outline Arc draws around a group of settings.
 @interface ArcModMaxCard : NSView
@@ -50,7 +52,18 @@ static NSStackView *Stack(NSArray<NSView *> *views, NSUserInterfaceLayoutOrienta
 	return stack;
 }
 
-// Where Instant Links' options button goes: under its switch, because the row's text runs up to the switch. SwiftUI draws the titles itself, so the row
+// A small gear, left of a row's switch: all that fits there beside Arc's own text.
+static NSButton *OptionsButton(id target, SEL action) {
+	NSImage *gear = [[NSImage imageWithSystemSymbolName:@"gearshape" accessibilityDescription:@"Options"] imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:12.5 weight:NSFontWeightRegular]];
+	NSButton *button = [NSButton buttonWithImage:gear target:target action:action];
+	button.bordered = NO, button.imagePosition = NSImageOnly, button.contentTintColor = NSColor.secondaryLabelColor;
+	button.toolTip = @"Options…", button.accessibilityLabel = @"Options";
+	[button setFrameSize:NSMakeSize(kGear, kGear)];
+	[button.widthAnchor constraintEqualToConstant:kGear].active = YES;
+	return button;
+}
+
+// Where Instant Links' options button goes: left of its switch, where Arc's text leaves some 23 points. SwiftUI draws the titles itself, so the row
 // is known by its place: Arc's pane (0x101ffb600) always adds Tidy Tabs first and Instant Links second, and the build lists both. The card above has one switch.
 static NSRect InstantLinksButtonRect(NSView *document) {
 	NSMutableArray<NSValue *> *switches = [NSMutableArray new];
@@ -68,7 +81,7 @@ static NSRect InstantLinksButtonRect(NSView *document) {
 		NSArray<NSValue *> *rows = [switches filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSValue *control, __unused NSDictionary *bindings) { return NSContainsRect(card, control.rectValue); }]];
 		if (rows.count < 6) continue;
 		NSRect toggle = rows[1].rectValue;
-		return NSMakeRect(round(NSMidX(toggle) - 12), NSMaxY(toggle) + 3, 24, 16);
+		return NSMakeRect(NSMinX(toggle) - kGearGap - kGear, round(NSMidY(toggle) - kGear / 2), kGear, kGear);
 	}
 	return NSZeroRect;
 }
@@ -133,6 +146,7 @@ static NSImage *AssistantPicture(NSString *name) {
 - (NSView *)rowWithLeading:(NSView *)leading title:(NSString *)title detail:(NSString *)detail controls:(NSArray<NSView *> *)controls gap:(CGFloat)gap {
 	NSStackView *text = Stack(@[Label(title, 13, NSColor.labelColor), Label(detail, 11.5, NSColor.secondaryLabelColor)], NSUserInterfaceLayoutOrientationVertical, 3);
 	NSStackView *trailing = Stack(controls, NSUserInterfaceLayoutOrientationHorizontal, 8);
+	if (controls.count == 2) [trailing setCustomSpacing:kGearGap afterView:controls[0]];
 	NSView *row = [NSView new];
 	for (NSView *view in @[leading, text, trailing]) {
 		view.translatesAutoresizingMaskIntoConstraints = NO;
@@ -239,6 +253,66 @@ static NSImage *AgentToolsPicture(void) {
 	}];
 }
 
+// An agent at work: its face, as it is on a page, has come across a real website to its picture.
+static NSImage *AgentsPicture(void) {
+	NSImage *site = [[NSImage alloc] initWithData:[NSData dataWithBytesNoCopy:(void *)kAgentsPage length:sizeof kAgentsPage freeWhenDone:NO]];
+	return [NSImage imageWithSize:NSMakeSize(94, 62) flipped:YES drawingHandler:^BOOL(NSRect bounds) {
+		void (^box)(NSRect, CGFloat, NSColor *) = ^(NSRect rect, CGFloat round, NSColor *color) {
+			[color setFill];
+			[[NSBezierPath bezierPathWithRoundedRect:rect xRadius:round yRadius:round] fill];
+		};
+		NSColor *ground = [NSColor colorWithSRGBRed:0.98 green:0.47 blue:0.35 alpha:1], *ink = [NSColor colorWithWhite:0.12 alpha:1];
+		box(bounds, 5, NSColor.whiteColor);
+		[[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(bounds, 3, 3) xRadius:2.5 yRadius:2.5] addClip];
+		[ground setFill];
+		NSRectFill(bounds);
+		NSShadow *shadow = [NSShadow new];
+		shadow.shadowColor = [NSColor colorWithWhite:0 alpha:0.28], shadow.shadowBlurRadius = 6, shadow.shadowOffset = NSMakeSize(0, -2);
+		[NSGraphicsContext saveGraphicsState];
+		[shadow set];
+		NSRect page = NSMakeRect(8, 9, 78, 51);
+		box(NSInsetRect(page, -0.5, -0.5), 4.5, NSColor.whiteColor);
+		[NSGraphicsContext restoreGraphicsState];
+		[NSGraphicsContext saveGraphicsState];
+		[[NSBezierPath bezierPathWithRoundedRect:page xRadius:4 yRadius:4] addClip];
+		[site drawInRect:page fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation: @(NSImageInterpolationHigh)}];
+		[NSGraphicsContext restoreGraphicsState];
+		// What it's looking at.
+		NSBezierPath *picked = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(45.8, 27.2, 39.6, 27.2) xRadius:1.6 yRadius:1.6];
+		picked.lineWidth = 1.6;
+		[[NSColor colorWithSRGBRed:0.23 green:0.4 blue:0.98 alpha:1] setStroke];
+		[picked stroke];
+		[NSGraphicsContext saveGraphicsState];
+		[shadow set];
+		box(NSMakeRect(35.5, 37.5, 19, 19), 9.5, ink);
+		[NSGraphicsContext restoreGraphicsState];
+		[NSColor.whiteColor setStroke];
+		NSBezierPath *edge = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(35.5, 37.5, 19, 19)];
+		edge.lineWidth = 1.4;
+		[edge stroke];
+		for (int i = 0; i < 2; i++) {
+			NSBezierPath *eye = [NSBezierPath bezierPath];
+			[eye moveToPoint:NSMakePoint(41.9 + i * 4.6, 44.6)], [eye lineToPoint:NSMakePoint(41.9 + i * 4.6, 47.4)];
+			eye.lineWidth = 1.9, eye.lineCapStyle = NSLineCapStyleRound;
+			[eye stroke];
+		}
+		return YES;
+	}];
+}
+
+- (NSView *)agentsRow {
+	NSSwitch *control = [self switchFor:@"Agents" on:ArcModAgentsOn() action:@selector(setAgents:)];
+	control.enabled = ArcModAgentsAvailable();
+	NSMutableArray *controls = [NSMutableArray arrayWithObject:control];
+	if (ArcModAgentsOn()) {
+		NSButton *options = OptionsButton(self, @selector(showAgentOptions:));
+		options.accessibilityLabel = @"Agents options";
+		[controls insertObject:options atIndex:0];
+	}
+	return [self rowWithLeading:[NSImageView imageViewWithImage:AgentsPicture()] title:@"Agents (beta)"
+		detail:ArcModAgentsAvailable() ? @"⌘J asks Claude about the page, or has it do something in tabs of its own. Replaces Arc’s own ⌘J. Still a work in progress, so expect rough edges." : @"Needs macOS 14.5 or later" controls:controls gap:16];
+}
+
 - (NSView *)agentToolsRow {
 	NSSwitch *control = [self switchFor:@"Agent browser tools" on:ArcModAgentToolsOn() action:@selector(setAgentTools:)];
 	control.enabled = ArcModAgentToolsAvailable() && !_changingTools;
@@ -325,11 +399,11 @@ static NSImage *BrowseForMePicture(void) {
 
 - (void)build {
 	[_content removeFromSuperview];
-	NSMutableArray<NSView *> *rows = [@[[self assistantRow:ArcModAssistantClaude], [self assistantRow:ArcModAssistantGemini], [self browseForMeRow], [self agentToolsRow],
+	NSMutableArray<NSView *> *rows = [@[[self assistantRow:ArcModAssistantClaude], [self assistantRow:ArcModAssistantGemini], [self browseForMeRow], [self agentsRow], [self agentToolsRow],
 		[self textRow:@"Arc\u2019s own features, at the top of this page, run on coding agents you already use. The first one is asked; if it can\u2019t answer, the next one is. Claude Code is the quickest."]] mutableCopy];
 	NSArray<NSString *> *order = ArcModAgentOrder();
 	[order enumerateObjectsUsingBlock:^(NSString *agent, NSUInteger rank, __unused BOOL *stop) { [rows addObject:[self agentRow:agent rank:rank of:order.count]]; }];
-	NSTextField *footer = Label(@"Each feature sends what it needs to the agent that\u2019s asked, with your own sign-in: tab titles and sites, a download\u2019s name, or, for 5-Second Previews, Ask on Page and Browse for Me, "
+	NSTextField *footer = Label(@"Each feature sends what it needs to the agent that\u2019s asked, with your own sign-in: tab titles and sites, a download\u2019s name, or, for 5-Second Previews, Ask on Page, Browse for Me and Agents, "
 		@"the page\u2019s text. Instant Links searches with Google, and Browse for Me with DuckDuckGo. Nothing goes to The Browser Company.", 11.5, NSColor.secondaryLabelColor);
 	footer.alignment = NSTextAlignmentCenter;
 	[footer.widthAnchor constraintEqualToConstant:kCardWidth - 2 * kRowInset].active = YES;
@@ -348,6 +422,10 @@ static NSImage *BrowseForMePicture(void) {
 
 - (void)placeInstantOpenButton {
 	NSView *document = self.scroll.documentView;
+	if (!_instantOpenButton) {
+		_instantOpenButton = OptionsButton(self, @selector(instantOpenMenu:));
+		_instantOpenButton.accessibilityLabel = @"Instant Links options";
+	}
 	NSRect rect = document && self.window ? InstantLinksButtonRect(document) : NSZeroRect;
 	if (NSIsEmptyRect(rect)) {
 		[_instantOpenButton removeFromSuperview];
@@ -356,12 +434,6 @@ static NSImage *BrowseForMePicture(void) {
 			_missingInstantLinksLogged = YES;
 		}
 		return;
-	}
-	if (!_instantOpenButton) {
-		_instantOpenButton = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"ellipsis" accessibilityDescription:@"Instant Links options"] target:self action:@selector(instantOpenMenu:)];
-		_instantOpenButton.bordered = NO;
-		_instantOpenButton.toolTip = @"Instant Links options";
-		_instantOpenButton.accessibilityLabel = @"Instant Links options";
 	}
 	NSClipView *clip = self.scroll.contentView;
 	_instantOpenButton.frame = [clip convertRect:rect fromView:document];
@@ -408,6 +480,11 @@ static NSImage *BrowseForMePicture(void) {
 
 - (void)setBrowseForMe:(NSSwitch *)sender { ArcModSetBrowseForMeOn(sender.state == NSControlStateValueOn); }
 - (void)setAssistant:(NSSwitch *)sender { ArcModSetAssistantOn(sender.identifier, sender.state == NSControlStateValueOn); }
+- (void)setAgents:(NSSwitch *)sender {
+	ArcModSetAgentsOn(sender.state == NSControlStateValueOn);
+	dispatch_async(dispatch_get_main_queue(), ^{ [self build]; });
+}
+- (void)showAgentOptions:(__unused NSButton *)sender { ArcModOpenAgentSettings(); }
 - (void)setAgentTools:(NSSwitch *)sender {
 	_changingTools = YES;
 	sender.enabled = NO;

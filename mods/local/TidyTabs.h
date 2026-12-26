@@ -29,5 +29,9 @@ NSArray<NSArray<NSString *> *> *ArcModAgentSearch(NSString *search);
 /// Writes Browse for Me's page from the text of web pages, as JSON whose pieces go to `piece` as they're written. Gives `begun` a way to stop it. Waits for
 /// it, and says whether it was finished. Both blocks are called on this thread.
 BOOL ArcModWriteReport(NSString *search, NSString *pages, void (^piece)(NSString *json), void (^begun)(void (^cancel)(void)));
+/// The same for a question about such pages, from new ones. `earlier` is what was asked so far and its reports' JSON, as {"question", "answer"}.
+BOOL ArcModWriteFollowUp(NSArray<NSDictionary<NSString *, NSString *> *> *earlier, NSString *question, NSString *pages, void (^piece)(NSString *json), void (^begun)(void (^cancel)(void)));
+/// What to search the web for to answer that question; the question itself when no agent says in time. Waits for it.
+NSString *ArcModFollowUpSearch(NSArray<NSDictionary<NSString *, NSString *> *> *earlier, NSString *question, void (^begun)(void (^cancel)(void)));
 /// Answers what Arc Max's features ask from a local agent instead of The Browser Company's server.
 void ArcModInstallTidyTabs(void);

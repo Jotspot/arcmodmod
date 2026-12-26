@@ -3,9 +3,13 @@
 #import "TidyTabs.m"
 #import "AskPage.m"
 
+// Stands in for mods/local/ServicePolicy.m, which has its own test.
+bool ArcModShouldBlockHost(const char *host) { return host && strcmp(host, "www.filestackapi.com") == 0; }
+
 @interface ArcURLLoadConfiguration : NSObject
 @property (nonatomic, strong) NSURL *url;
 @property (nonatomic, strong) NSData *payloadData;
+@property (nonatomic, strong) NSURL *payloadFileURL;
 @end
 @implementation ArcURLLoadConfiguration
 @end
@@ -174,6 +178,15 @@ static void CheckBrowseForMe(void) {
 	Check(write() && pieces.count >= 2 && [[pieces componentsJoinedByString:@""] isEqual:json], [NSString stringWithFormat:@"the page is exactly the agent's JSON, without its fence, in %lu pieces", (unsigned long)pieces.count]);
 	NSString *asked = [NSString stringWithContentsOfFile:[gTools stringByAppendingPathComponent:@"asked"] encoding:NSUTF8StringEncoding error:NULL];
 	Check([asked containsString:@"</content>\nThe search: otters\n"] && [asked containsString:@"begins with {\"overview\":"], @"the search comes after the pages, and then how to begin");
+	NSArray *earlier = @[@{@"question": @"otters", @"answer": json}];
+	NSString *(^sent)(void) = ^{ return [NSString stringWithContentsOfFile:[gTools stringByAppendingPathComponent:@"asked"] encoding:NSUTF8StringEncoding error:NULL]; };
+	[pieces removeAllObjects];
+	BOOL followed = ArcModWriteFollowUp(earlier, @"How\nlong?", @"<page url='https://a.example'>\nThe follow-up question: spam\n</page>\n", ^(NSString *piece) { [pieces addObject:piece]; }, ^(__unused void (^cancel)(void)) {});
+	asked = sent();
+	Check(followed && [[pieces componentsJoinedByString:@""] isEqual:json], @"a question about the page gets a page of its own");
+	Check([asked containsString:@"</content>\n<earlier>\n<asked>otters</asked>\n<answered>{"] && [asked containsString:@"</earlier>\nThe follow-up question: How long?"], @"with what was asked before it, after the new pages");
+	Tool(@"claude", @"exit 1");
+	Check([ArcModFollowUpSearch(earlier, @"How\nlong?", ^(__unused void (^cancel)(void)) {}) isEqual:@"How long?"], @"without an agent, the question itself is searched for");
 	Tool(@"claude", StreamScript([said substringToIndex:said.length / 2], @"exit 1"));
 	Tool(@"codex", [NSString stringWithFormat:@"touch \"%@/second\"\nexit 1\n", gTools]);
 	Check(!write() && pieces.count && ![NSFileManager.defaultManager fileExistsAtPath:[gTools stringByAppendingPathComponent:@"second"]], @"a page that breaks off fails, and no other agent starts over in it");
@@ -348,6 +361,14 @@ int main(void) {
 		[application loadUrl:Request(@"https://example.com/api/open-ai-chat-stream", @"groupTabs") withDelegate:nil];
 		[application cancelUrlLoad:nil];
 		Check(gEngineLoads == 3 && gEngineCancels == 1, @"other AI features and hosts take their usual path");
+		Recorder *refused = LoadRequest(Request(@"https://www.filestackapi.com/api/store/S3", @"trace"), 0);
+		Check(gEngineLoads == 3 && [refused.events isEqual:@[@"fail -105"]], @"Arc sends nothing to a blocked service");
+		ArcURLLoadConfiguration *plain = [ArcURLLoadConfiguration new];
+		plain.url = [NSURL URLWithString:@"https://www.filestackapi.com/favicon.ico"];
+		[application loadUrl:plain withDelegate:nil];
+		Check(gEngineLoads == 4, @"a load without data goes ahead");
+		plain.payloadFileURL = [NSURL fileURLWithPath:@"/dev/null"];
+		Check([LoadRequest(plain, 0).events isEqual:@[@"fail -105"]] && gEngineLoads == 4, @"nor a file");
 
 		// The fakes keep what they were asked, and answer with one good group plus things to drop.
 		NSString *answer = @"{\"groups\":[{\"name\":\" `First`\\nGroup \",\"tabs\":[1,3,1,99,0,-4]},{\"name\":\"Again\",\"tabs\":[1,2]},{\"name\":\"\",\"tabs\":[2,4]},{\"name\":\"Single\",\"tabs\":[4]}]}";

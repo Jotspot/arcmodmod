@@ -26,6 +26,8 @@ typedef NS_ENUM(NSInteger, ArcModUpdateWay) {
 /// The newer release, or nil.
 @property (nonatomic, copy) NSString *available;
 @property (nonatomic, copy) NSURL *availablePage;
+/// What its release page says is new, as plain text.
+@property (nonatomic, copy) NSString *notes;
 /// For a menu item or button: "Update ArcMod to v0.2.6…", "ArcMod v0.2.6 Is Out…" or "Check for ArcMod Updates…".
 @property (nonatomic, readonly) NSString *action;
 /// Takes the newest release out of GitHub's list. NO if that isn't a list.
