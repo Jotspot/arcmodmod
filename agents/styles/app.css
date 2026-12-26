@@ -26,6 +26,45 @@ body {
   }
 }
 
+/* As wide as a scroll bar leaves it. Never styled itself. */
+.za-probe {
+  position: absolute;
+  width: 60px;
+  height: 10px;
+  overflow-y: scroll;
+  visibility: hidden;
+}
+
+/* With "Show scroll bars: Always", macOS puts its wide ones here. */
+.za-bars .za-root,
+.za-bars #agents-over {
+  & ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+    background: transparent;
+  }
+
+  & ::-webkit-scrollbar-track,
+  & ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  & ::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: 4px;
+    background: light-dark(rgb(0 0 0 / 0.28), rgb(255 255 255 / 0.32)) padding-box;
+  }
+
+  & .za-transcript::-webkit-scrollbar-track {
+    margin-block: 6px;
+  }
+}
+
+/* Below the head, where what was said fades. */
+.za-bars #agents-sidebar .za-transcript::-webkit-scrollbar-track {
+  margin-block: 40px 6px;
+}
+
 .za-its-tabs {
   display: flex;
   flex-wrap: wrap;

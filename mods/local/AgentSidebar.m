@@ -271,7 +271,7 @@ extern void object_setIvarWithStrongDefault(id object, Ivar ivar, id value);
 
 // Measured from Arc's own tabs as they are now: a row with the room after it, where the tab's plate, icon and title begin, and how it's written.
 // gRow: from one row to the next; of it, gSpace isn't the row's plate, and gTop of that is above it.
-static const CGFloat kMark = 10;
+static const CGFloat kMark = 8;
 static CGFloat gRow = 40, gSpace, gTop, gLeft, gRight, gIconAt = 10, gTitleAt = 36, gIcon = 16;
 static NSFont *gFont;
 static const CGFloat kFace = 16, kEnd = 10, kIndent = 14;
@@ -344,9 +344,9 @@ static const CGFloat kFace = 16, kEnd = 10, kIndent = 14;
 	CGFloat middle = NSMidY(self.bounds), in = self.page ? kIndent : 0, right = NSMaxX(self.plate) - kEnd, size = self.page ? MIN(gIcon, 16) : 17;
 	NSRect icon = NSMakeRect(gIconAt + in + (gIcon - size) / 2, round(middle - size / 2), size, size);
 	_icon.frame = icon, _folder.frame = icon;
-	// On the folder's front, which leans forward and to the right when it's open.
-	CGFloat lean = _folder.open ? 1 : 0;
-	_mark.frame = NSMakeRect(NSMidX(icon) - kMark / 2 + lean, NSMidY(icon) - kMark / 2 + 1 + lean / 2, kMark, kMark);
+	// In the middle of the folder's front, which starts a quarter down (0x10164808c) and, open, turns about its corner at the lower left.
+	NSPoint front = _folder.open ? NSMakePoint(3.3, 3) : NSMakePoint(0, 2.25);
+	_mark.frame = NSMakeRect(NSMidX(icon) + front.x - kMark / 2, NSMidY(icon) + front.y - kMark / 2, kMark, kMark);
 	BOOL face = !_face.hidden && !(_over && self.page);
 	_face.frame = NSMakeRect(right - kFace, round(middle - kFace / 2), kFace, kFace);
 	_face.alphaValue = face;

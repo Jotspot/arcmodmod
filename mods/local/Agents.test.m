@@ -5,7 +5,9 @@
 #import "TidyTabs.h"
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
+extern void object_setIvarWithStrongDefault(id object, Ivar ivar, id value);
 
 NSString *const ArcModAgentClaude = @"claude", *const ArcModAgentCodex = @"codex", *const ArcModAgentAntigravity = @"agy";
 static NSString *gFolder, *gFront;
@@ -15,6 +17,40 @@ NSString *ArcModFindTool(NSString *name) {
 }
 NSDictionary<NSString *, NSString *> *ArcModToolEnvironment(void) { return @{@"HOME": gFolder, @"PATH": @"/opt/homebrew/bin:/usr/bin:/bin"}; }
 id ArcModWebKitPage(__unused id contents) { return nil; }
+
+// Arc's folder icon with its own shape (0x10164808c): the front starts a quarter down, and turns about its corner at the lower left.
+static CALayer *Part(NSView *icon, NSString *name) { return object_getIvar(icon, class_getInstanceVariable(icon.class, name.UTF8String)); }
+static void LayFolder(NSView *icon, __unused SEL command) {
+	CGFloat wide = NSWidth(icon.bounds), tall = NSHeight(icon.bounds), top = round(tall / 4 * 2) / 2, round = ceil(wide / 7);
+	for (NSString *name in @[@"backLayer", @"frontContainerLayer"]) {
+		CAShapeLayer *layer = (CAShapeLayer *)Part(icon, [@"$__lazy_storage_$_" stringByAppendingString:name]);
+		BOOL front = [name hasPrefix:@"front"];
+		CGPathRef path = CGPathCreateWithRoundedRect(CGRectMake(0, 0, front ? wide : wide - 1, tall - (front ? top : 0)), round, round, NULL);
+		layer.anchorPoint = CGPointMake(0, 1), layer.bounds = CGPathGetBoundingBox(path), layer.position = CGPointMake(0, tall);
+		layer.path = path, layer.lineWidth = 1.25;
+		layer.strokeColor = [(NSColor *)(id)Part(icon, @"strokeColor") CGColor], layer.fillColor = [(NSColor *)(id)Part(icon, front ? @"frontFillColor" : @"backFillColor") CGColor];
+		CGPathRelease(path);
+	}
+}
+static void MakeFolderIcon(void) {
+	Class class = objc_allocateClassPair(NSView.class, "FolderIcon.FolderIconView", 0);
+	NSArray<NSString *> *layers = @[@"$__lazy_storage_$_backLayer", @"$__lazy_storage_$_frontContainerLayer"];
+	for (NSString *name in [layers arrayByAddingObjectsFromArray:@[@"strokeColor", @"backFillColor", @"frontFillColor"]]) class_addIvar(class, name.UTF8String, sizeof(id), 3, "@");
+	class_addMethod(class, @selector(layout), (IMP)LayFolder, "v@:");
+	class_addMethod(class, @selector(isFlipped), imp_implementationWithBlock(^(__unused id me) { return YES; }), "B@:");
+	class_addMethod(class, @selector(initWithFrame:), imp_implementationWithBlock(^(NSView *me, NSRect frame) {
+		struct objc_super above = {me, NSView.class};
+		me = ((id (*)(struct objc_super *, SEL, NSRect))objc_msgSendSuper)(&above, @selector(initWithFrame:), frame);
+		me.wantsLayer = YES;
+		for (NSString *name in layers) {
+			CAShapeLayer *layer = [CAShapeLayer layer];
+			object_setIvarWithStrongDefault(me, class_getInstanceVariable(me.class, name.UTF8String), layer);
+			[me.layer addSublayer:layer];
+		}
+		return me;
+	}), "@@:{CGRect={CGPoint=dd}{CGSize=dd}}");
+	objc_registerClassPair(class);
+}
 
 static NSURLSessionWebSocketTask *gSocket;
 static NSInteger gCount;
@@ -454,12 +490,19 @@ static void Run(NSDictionary *asked) {
 	if ([name isEqual:@"icons"]) {
 		NSMutableArray *sizes = [NSMutableArray new];
 		BOOL face = NO;
+		double off = 99;
 		for (NSInteger row = 0; row < gSidebar->list.numberOfRows; row++) for (NSView *each in [gSidebar->list rowViewAtRow:row makeIfNecessary:NO].subviews) if ([each.className isEqual:@"ArcModAgentFolder"]) for (NSView *line in each.subviews) {
 			NSView *icon = [line valueForKey:@"_icon"], *folder = [line valueForKey:@"_folder"], *mark = [line valueForKey:@"_mark"];
 			if (!icon.hidden) [sizes addObject:@(NSHeight(icon.frame))];
-			else face = !mark.hidden && NSContainsRect(NSInsetRect(folder.frame, -1, -1), mark.frame);
+			else {
+				face = !mark.hidden && NSContainsRect(folder.frame, mark.frame);
+				[folder layoutSubtreeIfNeeded];
+				CALayer *front = Part(folder.subviews.firstObject, @"$__lazy_storage_$_frontContainerLayer");
+				CGPoint middle = [front convertPoint:CGPointMake(CGRectGetMidX(front.bounds), CGRectGetMidY(front.bounds)) toLayer:folder.layer];
+				off = hypot(NSMinX(folder.frame) + middle.x - NSMidX(mark.frame), NSMinY(folder.frame) + middle.y - NSMidY(mark.frame));
+			}
 		}
-		return answer(@{@"sizes": sizes, @"face": face ? @YES : @NO});
+		return answer(@{@"sizes": sizes, @"face": face ? @YES : @NO, @"off": @(off)});
 	}
 	if ([name isEqual:@"slide"]) {
 		NSView *stage = [ArcModAgentsForTests() valueForKey:@"_stage"], *glass = [ArcModAgentsForTests() valueForKey:@"_glass"];
@@ -572,6 +615,9 @@ int main(int count, const char **arguments) {
 		// Never the user's own chats: tools/test-agents.ts gives it a home of its own (CFFIXED_USER_HOME).
 		if (![NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject containsString:gFolder.lastPathComponent]) return 3;
 		[NSUserDefaults.standardUserDefaults setObject:@{@"agents.notify": @NO, @"agents.names": @NO} forKey:@"ArcModAgentsSettings"];
+		// The hard case for the chat: macOS always shows its scroll bars.
+		[NSUserDefaults.standardUserDefaults setObject:@"Always" forKey:@"AppleShowScrollBars"];
+		MakeFolderIcon();
 		[NSApplication sharedApplication];
 		NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
 		class_replaceMethod(NSWindow.class, @selector(orderWindow:relativeTo:), (IMP)StayHidden, "v@:qq");

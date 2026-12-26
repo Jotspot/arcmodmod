@@ -185,6 +185,8 @@ try {
   check("Markdown is drawn", await until(async () => (await js(`return !!document.querySelector("#agents-sidebar strong") && !!document.querySelector("#agents-sidebar table")`)) === true));
   check("and nothing in it runs or loads", (await js(`return !window.pwned && ![...document.querySelectorAll("#agents-sidebar .za-transcript img")].some((each) => /example/.test(each.src)) && !document.querySelector('a[href^="javascript"]')`)) === true);
   await picture("3-chat");
+  const bar = await js("return (() => { const said = document.querySelector('#agents-sidebar .za-transcript'); return [document.documentElement.classList.contains('za-bars'), said.offsetWidth - said.clientWidth, said.scrollHeight > said.clientHeight]; })()");
+  check("scroll bars that always show are slim in the chat", JSON.stringify(bar) === "[true,8,true]", bar);
 
   const starts = (): string[] => readFileSync(join(memory, "starts.jsonl"), "utf8").trim().split("\n");
   await send("#agents-sidebar", 'do [["start_task", {}], ["finish", {"summary": "Handed over."}]]');
@@ -222,14 +224,16 @@ try {
   check("the face is on the user's own tab", during.faces.length === 1 && during.faces[0]?.tab === during.front && !during.hidden.includes(during.front), during);
   await picture("9-working");
   await windowPicture("9-window");
-  const icons = (await ask("icons")) as { sizes: number[]; face: boolean };
+  const icons = (await ask("icons")) as { sizes: number[]; face: boolean; off: number };
   check("site icons are as small as Arc's", icons.sizes.length >= 2 && icons.sizes.every((each) => each <= 16), icons);
-  check("the folder's icon has the face on it", icons.face, icons);
+  check("the folder's icon has the face in the middle of its front", icons.face && icons.off < 0.6, icons);
   await ask("reload");
   check("drawn anew by Arc, the list still has it", await until(async () => whole(await side()), 0.3), await side());
   await ask("fold");
   check("a press on it folds it", await until(async () => { const now = await side(); return now.folder.length === 1 && now.tall === 40 && now.bare.length === 0; }, 3), await side());
   await windowPicture("8-folded");
+  const shut = (await ask("icons")) as typeof icons;
+  check("also when the folder is shut", shut.face && shut.off < 0.6, shut);
   await ask("fold");
   check("and opens it again", await until(async () => whole(await side()), 3), await side());
   await ask("press", "chat");

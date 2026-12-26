@@ -40,11 +40,11 @@ over_upstream_then_update() {
   box over "$apps/original/ArcMod.app"; install "$addon/install.sh" file:///nowhere || bad "failed, or wanted the DMG"
   expect "isn't the app that was built" like_finished; expect "the old app isn't in the Trash" test -n "$(ls -A "$B/home/.Trash")"
   # A made-up next release with one patch fewer, through the script behind the Update button, on an app with a chosen icon.
-  local next="$B/next" pack="$B/pack" keep patched
+  local next="$B/next" pack="$B/pack" keep patched now; now="$(info "$A" ArcModAddonVersion)"
   mkdir "$next" "$pack"; tar -xJf "$addon/addon.tar.xz" -C "$pack"
   sed -i '' '$d' "$pack/ranges"; keep="$(awk '{ n += $2 } END { print n }' "$pack/ranges")"
   for part in original patched; do head -c "$keep" "$pack/$part" > "$pack/part"; mv "$pack/part" "$pack/$part"; done
-  awk -F'\t' -v OFS='\t' '$1 == "ArcModAddonVersion" { $3 = "v1.1.1" } 1' "$pack/info" > "$pack/part"; mv "$pack/part" "$pack/info"
+  awk -F'\t' -v OFS='\t' '$1 == "ArcModAddonVersion" { $3 = "v99.0.0" } 1' "$pack/info" > "$pack/part"; mv "$pack/part" "$pack/info"
   tar -czf "$next/addon" -C "$pack" .
   cp -c "$apps/original/ArcMod.app/$exe" "$B/exe"
   local at=0 offset length; while read -r offset length; do dd if="$pack/patched" of="$B/exe" bs=1 skip=$at seek="$offset" count="$length" conv=notrunc 2>/dev/null; at=$((at + length)); done < "$pack/ranges"
@@ -54,12 +54,12 @@ over_upstream_then_update() {
   sed -e "s/^PATCHED_SHA=.*/PATCHED_SHA=\"$patched\"/" -e "s/^ADDON_SHA=.*/ADDON_SHA=\"$(shasum -a 256 "$next/addon" | cut -d' ' -f1)\"/" "$addon/install.sh" > "$next/install.sh"
   touch "$A/Icon"$'\r'; xattr -w com.apple.FinderInfo "$(printf 'x%.0s' {1..32})" "$A" 2>/dev/null
   sleep 25 & local pid=$!
-  install "$A/Contents/Resources/arcmod-addon-install.sh" file:///nowhere ARCMOD_ADDON_URL="file://$next/addon" ARCMOD_INSTALLER_URL="file://$next/install.sh" ARCMOD_TAG=v1.1.1 ARCMOD_UPDATE_PID=$pid ARCMOD_APP="$A" & local job=$!
+  install "$A/Contents/Resources/arcmod-addon-install.sh" file:///nowhere ARCMOD_ADDON_URL="file://$next/addon" ARCMOD_INSTALLER_URL="file://$next/install.sh" ARCMOD_TAG=v99.0.0 ARCMOD_UPDATE_PID=$pid ARCMOD_APP="$A" & local job=$!
   for _ in $(seq 1 100); do said ARCMOD-UPDATE-READY && break; sleep 0.2; done
   expect "wasn't ready while ArcMod was open" said ARCMOD-UPDATE-READY
-  expect "changed the app while ArcMod was open" test "$(info "$A" ArcModAddonVersion)" = v1.1.0
+  expect "changed the app while ArcMod was open" test "$(info "$A" ArcModAddonVersion)" = "$now"
   kill $pid 2>/dev/null; wait $pid 2>/dev/null; wait $job || bad "the update failed"
-  expect "not on v1.1.1" test "$(info "$A" ArcModAddonVersion)" = v1.1.1
+  expect "not on the next version" test "$(info "$A" ArcModAddonVersion)" = v99.0.0
   expect "a dropped patch is still there" test "$(code "$A")" = "$(code "$B/fake")"
   expect "the update's signature is bad" codesign --verify --deep --strict "$A"; expect "left files behind" tidy
 }

@@ -28,10 +28,22 @@ export class ArcUI {
     const listed = new MutationObserver(() => this.#place());
     listed.observe(this.#over, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "style"] });
     this.#undo.push(() => sized.disconnect());
+    this.#watchBars();
   }
 
   remove() {
     for (const step of this.#undo.splice(0)) step();
+  }
+
+  /** Whether macOS always shows scroll bars, now and when that changes: they are drawn slimmer then (app.css). */
+  #watchBars() {
+    const probe = document.createElement("div");
+    probe.className = "za-probe";
+    const inside = probe.appendChild(document.createElement("div"));
+    document.body.append(probe);
+    const seen = new ResizeObserver(() => document.documentElement.classList.toggle("za-bars", inside.offsetWidth < probe.offsetWidth));
+    seen.observe(inside);
+    this.#undo.push(() => (seen.disconnect(), probe.remove()));
   }
 
   #paint({ accent, glass }) {
