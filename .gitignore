@@ -1,6 +1,8 @@
 # Notes for coding agents, which have paths from one Mac in them
 AGENTS.md
 CLAUDE.md
+# AGENTS.md above also matches this on a Mac, which ignores case
+!notes/agents.md
 .claude/
 .codex/
 
