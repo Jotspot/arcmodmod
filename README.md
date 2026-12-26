@@ -40,7 +40,13 @@ Press Command-F and ask. The answer comes with the sentence it’s based on, and
 
 ## Or have it done
 
-Press Command-J and ask Claude about the page you’re on. Press it again and the chat moves in beside the page, inside the window. Ask for something to be *done*, and it opens tabs of its own, in a folder among your Today tabs, and gets to work: clicking, typing, comparing kettles. You can watch, take over with Command-period, and hand it back when you’ve had enough.
+<img src="art/shots/agent-ask.webp" width="100%" alt="The Command-J box over Wikipedia, with this page and the one on cheese curds added to it. The question is “whats the difference between cheese and cheese curds?”">
+
+Press Command-J and ask Claude about the page you’re on. Type @ to bring in another tab, if one page about cheese isn’t enough. Press Command-J again and the chat moves in beside the page, inside the window.
+
+<img src="art/shots/agent-do.webp" width="100%" alt="The Command-J box over Amazon, with the pointer button turned on. It says “can you browse amazon to find the best kettle?”">
+
+Turn on the little pointer and ask for something to be *done*. It opens tabs of its own, in a folder among your Today tabs, and gets to work: clicking, typing, comparing kettles. You can watch, take over with Command-period, and hand it back when you’ve had enough.
 
 It only works in its own tabs and the page you gave it, and it never reads or types passwords or card numbers. If you’d rather be asked before it submits or buys anything, there’s a setting for that. It’s a beta and still being worked on, off until you turn on Agents in Settings → Max, and needs Claude Code or Antigravity.
 
@@ -60,7 +66,7 @@ Neither one opens a tab, which is good news if you’re the sort of person who h
 
 It’s in Settings, where it always was. Everything that asks an agent starts switched off. You choose which agent goes first, and if it can’t answer, the next one gets a go.
 
-<p align="center"><img src="art/shots/max.webp" width="620" alt="The Max settings page from top to bottom: Tidy Tabs, Instant Links, Ask on Page, 5-Second Previews, Tidy Tab Titles, Tidy Downloads, ChatGPT, Claude and Gemini in the Command Bar, Browse for Me, and the order of the agents."></p>
+<p align="center"><img src="art/shots/max.webp" width="620" alt="The Max settings page from top to bottom: Tidy Tabs, Instant Links, Ask on Page, 5-Second Previews, Tidy Tab Titles, Tidy Downloads, ChatGPT, Claude and Gemini in the Command Bar, Browse for Me, Agents, and the order of the agents."></p>
 
 ## You still get a card
 
