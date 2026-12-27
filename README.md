@@ -50,6 +50,8 @@ Turn on the little pointer and ask for something to be *done*. It opens tabs of 
 
 It only works in its own tabs and the page you gave it, and it never reads or types passwords or card numbers. If you’d rather be asked before it submits or buys anything, there’s a setting for that. It’s a beta and still being worked on, off until you turn on Agents in Settings → Max, and needs Claude Code, Codex or Antigravity. Claude Code and Antigravity have had the most testing.
 
+The face, the chat and the folders are based on the agents in [Yab](https://github.com/yetanotherbrowser/yab), another Mac browser that’s well worth a look.
+
 ## Peek first
 
 <img align="right" src="art/shots/preview.webp" width="300" alt="A preview over a search result for cheese, with a picture and a short summary.">
@@ -116,7 +118,7 @@ curl -fsSL https://github.com/Jotspot/arcmodmod/releases/latest/download/uninsta
 
 ## Thanks
 
-To [ArcMod](https://github.com/CryogenicPlanet/arc), which did the hard part, and to [Cra](https://github.com/crabrowser/cra), which worked out how to play protected video. To everyone who made Arc: we miss you, and we’re sorry about your banner.
+To [ArcMod](https://github.com/CryogenicPlanet/arc), which did the hard part, and to [Cra](https://github.com/crabrowser/cra), which worked out how to play protected video. To [Yab](https://github.com/yetanotherbrowser/yab), whose agents ours are based on ([what we used](THIRD_PARTY_NOTICES.md#yab)). To everyone who made Arc: we miss you, and we’re sorry about your banner.
 
 <p align="center"><img src="art/end.webp" width="100%" alt="Thanks for reading. Have some cheese."></p>
 
