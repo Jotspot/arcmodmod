@@ -13,6 +13,10 @@
 #import "../local/Log.h"
 #import "../local/AutoPicture.h"
 #import "../local/ClipImage.h"
+#import "../local/UpdateCard.h"
+#import "../local/LowData.h"
+#import "../local/Reader.h"
+#import "../local/AddressRoutes.h"
 #import "../local/Agents.h"
 #import "../local/Launch.h"
 #import "../local/ServicePolicy.h"
@@ -195,6 +199,7 @@ static BOOL ArcModMenuShown(void) {
 static NSString *const ArcModDeveloperMenuKey = @"ArcModDeveloperMenu"; // read at launch
 static NSString *const ArcModAutomaticUpdateCheckKey = @"ArcModCheckForUpdates";
 static NSString *const ArcModLastUpdateCheckKey = @"ArcModLastUpdateCheck";
+static NSString *const ArcModInstallUpdatesKey = @"ArcModInstallUpdates"; // off until the user turns it on
 
 // The normal ArcMod checks for releases; agent, test and preview builds come from the same checkout and don't. Their
 // update would replace the normal one.
@@ -224,6 +229,15 @@ static NSArray<ArcModReleaseSource *> *ArcModUpdateSources(void) {
 }
 static ArcModReleaseSource *ArcModBaseSource(void) { return ArcModUpdateSources().lastObject; }
 static ArcModReleaseSource *ArcModTweaksSource(void) { return ArcModUpdateSources().count > 1 ? ArcModUpdateSources().firstObject : nil; }
+// Only a shared copy: one built on this Mac would lose the user's own changes, and upstream's installer can't wait for ArcMod to quit.
+static BOOL ArcModCanInstallByItself(void) {
+	ArcModReleaseSource *source = ArcModTweaksSource();
+	return ArcModAutomaticUpdateChecks() && source && source.way == ArcModUpdateInstalls && [NSBundle.mainBundle pathForResource:source.installerName ofType:@"sh"];
+}
+static BOOL ArcModInstallsByItself(void) {
+	return ArcModCanInstallByItself() && [NSUserDefaults.standardUserDefaults boolForKey:ArcModInstallUpdatesKey];
+}
+static void ArcModInstallInBackground(void);
 static void ArcModRefreshAppIcon(BOOL rewriteBundle);
 
 // The everyday ArcMod (not a test or agent build): it alone can be renamed (tools/build-mod.ts re-applies the
@@ -378,6 +392,7 @@ static void ArcModRefreshSettingsPane(void);
 }
 
 - (void)showAgentChat:(__unused id)sender { ArcModToggleAgentChat(); }
+- (void)toggleReader:(__unused id)sender { ArcModToggleReader(NSApp.mainWindow); }
 - (void)swapEngine:(id)sender {
 	ArcModSwapEngine(NSApp.mainWindow);
 }
@@ -410,6 +425,10 @@ static void ArcModRefreshSettingsPane(void);
 	if (item.action == @selector(importFromArc:) || item.action == @selector(importFromBrowser:)) return ArcModIsEverydayBuild();
 	if (item.action == @selector(showWelcome:)) return ArcModOnboardingAvailable();
 	if (item.action == @selector(showAgentChat:)) return ArcModAgentsOn();
+	if (item.action == @selector(toggleReader:)) {
+		item.title = ArcModReaderIsOpen(NSApp.mainWindow) ? @"Leave Reader" : @"Show Reader";
+		return ArcModReaderCanOpen(NSApp.mainWindow);
+	}
 	if (item.action == @selector(swapEngine:)) {
 		ArcModEngineChoice engine = ArcModEngineInFront(NSApp.mainWindow);
 		item.title = engine == ArcModEngineWebKit ? @"Open This Site in Chromium" : @"Open This Site in WebKit";
@@ -666,6 +685,11 @@ static void ArcModInstallMenu(void) {
 		[view addItem:NSMenuItem.separatorItem];
 		[view addItemWithTitle:@"Open This Site in WebKit" action:@selector(swapEngine:) keyEquivalent:@""].target = gMenuTarget;
 	}
+	if (view && ArcModReaderAvailable() && [view indexOfItemWithTarget:gMenuTarget andAction:@selector(toggleReader:)] < 0) {
+		NSMenuItem *reader = [view addItemWithTitle:@"Show Reader" action:@selector(toggleReader:) keyEquivalent:@"r"];
+		reader.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+		reader.target = gMenuTarget;
+	}
 	NSMenuItem *present = [main itemWithTitle:@"ArcMod"];
 	if (!ArcModMenuShown()) {
 		if (present) [main removeItem:present];
@@ -686,6 +710,7 @@ static void ArcModInstallMenu(void) {
 	if (ArcModSafariStreamingAvailable()) add(@"Open This Site in WebKit", @selector(swapEngine:));
 	add(@"Easels & Notes", @selector(showNotes:));
 	if (ArcModAgentsAvailable()) add(@"Show Agent Chat", @selector(showAgentChat:));
+	if (ArcModLowDataAvailable()) [sub addItemWithTitle:@"Low Data Mode" action:nil keyEquivalent:@""].submenu = ArcModLowDataMenu();
 	add(@"Import from Arc…", @selector(importFromArc:));
 	[sub addItemWithTitle:@"Import from Another Browser" action:nil keyEquivalent:@""].submenu = ArcModBrowsersMenu();
 	[sub addItem:NSMenuItem.separatorItem];
@@ -806,6 +831,36 @@ static NSImage *ArcModRasterizedIcon(NSImage *image) {
 	return [[NSImage alloc] initWithCGImage:cg size:size];
 }
 
+// The tile of Arc's own icon is see-through in places. Since macOS 26, the system puts such an icon, made smaller, inside a gray tile of its own, which the
+// Dock shows when ArcMod isn't running. The same picture on a solid tile is left as it is.
+static NSImage *ArcModSolidIcon(NSImage *image) {
+	NSRect rect = NSMakeRect(0, 0, image.size.width, image.size.height);
+	CGImageRef drawn = [image CGImageForProposedRect:&rect context:nil hints:nil];
+	if (!drawn) return image;
+	NSBitmapImageRep *pixels = [[NSBitmapImageRep alloc] initWithCGImage:drawn];
+	// Near the top and bottom of the tile, away from its corners and the letter.
+	CGFloat top = [pixels colorAtX:pixels.pixelsWide / 2 y:(NSInteger)(pixels.pixelsHigh * 0.14)].alphaComponent, bottom = [pixels colorAtX:pixels.pixelsWide / 2 y:(NSInteger)(pixels.pixelsHigh * 0.86)].alphaComponent;
+	if (MIN(top, bottom) < 0.2 || MIN(top, bottom) > 0.98) return image; // no tile, or a solid one
+	return [NSImage imageWithSize:image.size flipped:NO drawingHandler:^BOOL(NSRect whole) {
+		CGFloat unit = NSWidth(whole) / 1024; // Apple's grid: a tile of 824 in 1024
+		[[NSColor colorWithSRGBRed:0.93 green:0.93 blue:0.94 alpha:1] setFill];
+		[[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(100 * unit, 100 * unit, 824 * unit, 824 * unit) xRadius:185 * unit yRadius:185 * unit] fill];
+		[image drawInRect:whole];
+		return YES;
+	}];
+}
+
+// The Dock shows the icon in the app's bundle when ArcMod isn't running, and only looks again when it's told that the app changed. That's said as ArcMod quits: the one launch
+// that said it early came up with windows that were on no desktop.
+static void ArcModShowIconAfterQuit(void) {
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		[NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
+			LSRegisterURL((__bridge CFURLRef)NSBundle.mainBundle.bundleURL, true);
+		}];
+	});
+}
+
 typedef BOOL (*SetIconIMP)(id, SEL, NSImage *, NSString *, NSWorkspaceIconCreationOptions);
 static SetIconIMP gOriginalSetIcon;
 static BOOL gRefreshingAppIcon;   // ArcMod is setting the icon, not Arc
@@ -834,16 +889,17 @@ static BOOL ArcModSetIcon(id self, SEL command, NSImage *image, NSString *path, 
 		}
 		NSString *custom = ArcModCustomIconName();
 		NSString *stored = custom ? [@"custom:" stringByAppendingString:custom] : name ?: @"default";
-		NSString *stamp = [NSString stringWithFormat:@"%@|%d", stored, ArcModIconBadgeShown()];
+		NSString *stamp = [NSString stringWithFormat:@"%@|%d|solid", stored, ArcModIconBadgeShown()];
 		if ([[defaults stringForKey:ArcModBundleIconStampKey] isEqualToString:stamp] &&
 			[NSFileManager.defaultManager fileExistsAtPath:[bundle stringByAppendingPathComponent:@"Icon\r"]]) return;
-		NSImage *rendered = ArcModRasterizedIcon(ArcModDisplayedIcon(image ?: ArcModStoredAppIcon()));
+		NSImage *rendered = ArcModRasterizedIcon(ArcModSolidIcon(ArcModDisplayedIcon(image ?: ArcModStoredAppIcon())));
 		if (!rendered) return;
 		ArcModLog(@"app icon: bundle icon %@, badge %@", custom ? @"the user's own" : stored, ArcModIconBadgeShown() ? @"on" : @"off");
 		// No stamp until the write is done, so one that's interrupted is redone.
 		[defaults removeObjectForKey:ArcModBundleIconStampKey];
 		dispatch_async(queue, ^{
 			BOOL written = gOriginalSetIcon(self, command, rendered, bundle, options);
+			if (written) dispatch_async(dispatch_get_main_queue(), ^{ ArcModShowIconAfterQuit(); });
 			dispatch_async(dispatch_get_main_queue(), ^{
 				if (written && request == latest) [defaults setObject:stamp forKey:ArcModBundleIconStampKey];
 			});
@@ -967,7 +1023,7 @@ static void ArcModCheckForUpdates(ArcModReleaseSource *asked) {
 	dispatch_group_notify(group, dispatch_get_main_queue(), ^{
 		if (allRead) [NSUserDefaults.standardUserDefaults setObject:NSDate.date forKey:ArcModLastUpdateCheckKey];
 		ArcModRefreshSettingsPane();
-		if (!asked) return;
+		if (!asked) { ArcModInstallInBackground(); return; }
 		if (problem) ArcModAlert([NSString stringWithFormat:@"Couldn't check for %@ updates", asked.name], problem);
 		else if (asked.available) ArcModInstallUpdate(asked);
 		else ArcModAlert([NSString stringWithFormat:@"%@ is up to date", asked.name], [NSString stringWithFormat:@"You have %@.", asked.version ?: @"an unreleased build"]);
@@ -1019,18 +1075,25 @@ static void ArcModRunInTerminal(NSString *repository, NSString *command, NSStrin
 @property (nonatomic, strong) NSTextField *label;
 @property (nonatomic, strong) NSProgressIndicator *bar;
 @property (nonatomic, strong) NSButton *cancelButton;
-@property (nonatomic, copy) NSString *log;
+@property (nonatomic, copy) NSString *log, *version;
 @property (nonatomic) pid_t installer;
 @property (nonatomic) BOOL askedToQuit;
 @property (nonatomic) BOOL canWait; // the installer lets the update wait until ArcMod is quit
 @property (nonatomic, strong) NSButton *laterButton;
 @property (nonatomic) BOOL cancelled;
+@property (nonatomic) BOOL quiet; // nobody asked for it: no window, unless they do meanwhile
 @end
 
 static ArcModUpdateRun *gUpdate; // the update that's running, if any
 
 @implementation ArcModUpdateRun
+- (void)start {
+	if (self.quiet) [NSFileManager.defaultManager createFileAtPath:self.laterFile contents:NSData.data attributes:nil];
+	else [self show];
+	[NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(check:) userInfo:nil repeats:YES];
+}
 - (void)show {
+	if (self.panel) { [self.panel makeKeyAndOrderFront:nil]; return; }
 	self.panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 320, 120) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
 	self.panel.title = @"Updating ArcMod";
 	self.panel.releasedWhenClosed = NO;
@@ -1054,8 +1117,8 @@ static ArcModUpdateRun *gUpdate; // the update that's running, if any
 		[buttons.trailingAnchor constraintEqualToAnchor:stack.trailingAnchor constant:-20],
 	]];
 	[self.panel center];
+	if (self.askedToQuit && self.canWait) [self showReady];
 	[self.panel makeKeyAndOrderFront:nil];
-	[NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(check:) userInfo:nil repeats:YES];
 }
 
 // The file beside the log tells the installer not to open ArcMod again after someone quits it themselves.
@@ -1063,10 +1126,21 @@ static ArcModUpdateRun *gUpdate; // the update that's running, if any
 - (void)later:(__unused id)sender {
 	[NSFileManager.defaultManager createFileAtPath:self.laterFile contents:NSData.data attributes:nil];
 	[self.panel orderOut:nil];
+	ArcModShowUpdateReady(self.version, ^{ dispatch_async(dispatch_get_main_queue(), ^{ [gUpdate restart:nil]; }); });
 }
 - (void)restart:(__unused id)sender {
 	[NSFileManager.defaultManager removeItemAtPath:self.laterFile error:NULL];
 	[NSApp terminate:nil];
+}
+
+- (void)showReady {
+	self.label.stringValue = @"The update is ready. Your tabs come back.";
+	[self.bar stopAnimation:nil];
+	self.bar.hidden = YES;
+	self.laterButton.hidden = NO;
+	self.cancelButton.title = @"Restart Now";
+	self.cancelButton.keyEquivalent = @"\r";
+	self.cancelButton.action = @selector(restart:);
 }
 
 // What the installer is at: the last line that isn't curl's progress, and how far that download is.
@@ -1107,22 +1181,25 @@ static ArcModUpdateRun *gUpdate; // the update that's running, if any
 	if (ended || [text containsString:@"ARCMOD-UPDATE-FAILED"]) {
 		ArcModLog(@"update: the installer %@%@", ended ? @"ended" : @"failed", self.cancelled ? @" after Cancel" : @"");
 		[timer invalidate];
+		[NSFileManager.defaultManager removeItemAtPath:self.laterFile error:NULL];
+		BOOL watched = self.panel.visible;
 		[self.panel close];
 		gUpdate = nil;
+		// A quiet installer shows no alert. Someone who opened its window meanwhile gets this one; otherwise tomorrow's check tries again.
+		if (self.quiet && watched && !self.cancelled) ArcModAlert(@"ArcMod couldn't update", @"Nothing was changed. Try again from Settings \u2192 ArcMod.");
 		return;
 	}
 	if (self.cancelled || self.askedToQuit) return;
 	if (![text containsString:@"ARCMOD-UPDATE-READY"]) { [self showProgress:text]; return; }
 	self.askedToQuit = YES;
 	if (self.canWait) {
-		self.label.stringValue = @"The update is ready. Your tabs come back.";
-		[self.bar stopAnimation:nil];
-		self.bar.hidden = YES;
-		self.laterButton.hidden = NO;
-		self.cancelButton.title = @"Restart Now";
-		self.cancelButton.keyEquivalent = @"\r";
-		self.cancelButton.action = @selector(restart:);
-		[self.panel makeKeyAndOrderFront:nil];
+		if (self.quiet) {
+			ArcModLog(@"update: ready, and goes in when ArcMod is quit");
+			ArcModShowUpdateReady(self.version, ^{ dispatch_async(dispatch_get_main_queue(), ^{ [gUpdate restart:nil]; }); });
+		}
+		if (self.quiet && !self.panel) return;
+		[self showReady];
+		if (!self.quiet || self.panel.visible) [self.panel makeKeyAndOrderFront:nil];
 		return;
 	}
 	self.label.stringValue = @"Quit ArcMod to finish the update.";
@@ -1159,8 +1236,53 @@ static BOOL ArcModGoAheadWithoutTweaks(ArcModReleaseSource *source) {
 	return [alert runModal] == NSAlertSecondButtonReturn;
 }
 
+// Starts the installer in the app. Returns what went wrong, or nil.
+static NSString *ArcModRunInstaller(ArcModReleaseSource *source, NSString *installer, BOOL quiet) {
+	NSString *log = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"arcmod-update-%@.log", NSUUID.UUID.UUIDString]];
+	NSTask *task = [NSTask new];
+	task.executableURL = [NSURL fileURLWithPath:@"/bin/bash"];
+	// Detached, so it outlives ArcMod. The shell answers with the installer's process ID, which Cancel needs.
+	task.arguments = @[@"-c", @"nohup /bin/bash \"$0\" > \"$1\" 2>&1 & echo $!", installer, log];
+	NSPipe *started = [NSPipe pipe];
+	task.standardOutput = started;
+	NSMutableDictionary *environment = [NSProcessInfo.processInfo.environment mutableCopy];
+	environment[@"ARCMOD_UPDATE_PID"] = [NSString stringWithFormat:@"%d", getpid()];
+	environment[@"ARCMOD_TAG"] = source.available;
+	environment[@"ARCMOD_LATER"] = [log stringByAppendingString:@".later"];
+	environment[@"ARCMOD_APP"] = NSBundle.mainBundle.bundlePath;
+	if (quiet) environment[@"ARCMOD_QUIET"] = @"1"; // no alerts: the next daily check tries again
+	[environment removeObjectForKey:@"DYLD_INSERT_LIBRARIES"];
+	task.environment = environment;
+	NSError *error = nil;
+	if (![task launchAndReturnError:&error]) {
+		return error.localizedDescription ?: @"The installer didn't start.";
+	}
+	NSData *answer = [started.fileHandleForReading readDataToEndOfFile];
+	pid_t installerID = [[NSString alloc] initWithData:answer encoding:NSUTF8StringEncoding].intValue;
+	if (installerID <= 1) { // kill() takes 0 and negative numbers for whole groups of processes
+		return @"The installer didn't start.";
+	}
+	// Quits once the download is checked: the installer waits for this process to end.
+	gUpdate = [ArcModUpdateRun new];
+	gUpdate.installer = installerID;
+	gUpdate.log = log;
+	gUpdate.version = source.available;
+	gUpdate.canWait = source == ArcModTweaksSource();
+	gUpdate.quiet = quiet;
+	[gUpdate start];
+	return nil;
+}
+
+// After the daily check, for those who turned it on: the update is downloaded, checked and prepared, and takes ArcMod's place when it's quit.
+static void ArcModInstallInBackground(void) {
+	ArcModReleaseSource *source = ArcModTweaksSource();
+	if (gUpdate || !source.available || !ArcModInstallsByItself() || ArcModSavesData()) return;
+	NSString *problem = ArcModRunInstaller(source, [NSBundle.mainBundle pathForResource:source.installerName ofType:@"sh"], YES);
+	ArcModLog(@"update: getting %@ in the background%@", source.available, problem ? @" failed to start" : @"");
+}
+
 static void ArcModInstallUpdate(ArcModReleaseSource *source) {
-	if (gUpdate) { [gUpdate.panel makeKeyAndOrderFront:nil]; return; }
+	if (gUpdate) { [gUpdate show]; return; }
 	NSString *version = source.available;
 	NSURL *updateURL = source.availablePage;
 	if (!version) return;
@@ -1194,41 +1316,21 @@ static void ArcModInstallUpdate(ArcModReleaseSource *source) {
 		[alert addButtonWithTitle:installer ? @"Update" : @"Download"];
 		[alert addButtonWithTitle:@"Release Notes"];
 		[alert addButtonWithTitle:@"Later"];
+		if (source == ArcModTweaksSource() && ArcModCanInstallByItself()) {
+			alert.showsSuppressionButton = YES;
+			alert.suppressionButton.title = @"Install updates by themselves from now on, when I quit ArcMod";
+			alert.suppressionButton.state = ArcModInstallsByItself() ? NSControlStateValueOn : NSControlStateValueOff;
+		}
 		NSModalResponse choice = [alert runModal];
+		if (choice == NSAlertFirstButtonReturn && alert.showsSuppressionButton) {
+			[NSUserDefaults.standardUserDefaults setBool:alert.suppressionButton.state == NSControlStateValueOn forKey:ArcModInstallUpdatesKey];
+			ArcModRefreshSettingsPane();
+		}
 		if (choice == NSAlertSecondButtonReturn || (choice == NSAlertFirstButtonReturn && !installer))
 			[NSWorkspace.sharedWorkspace openURL:updateURL ?: source.latestPage];
 		if (choice != NSAlertFirstButtonReturn || !installer) return;
-		NSString *log = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"arcmod-update-%@.log", NSUUID.UUID.UUIDString]];
-		NSTask *task = [NSTask new];
-		task.executableURL = [NSURL fileURLWithPath:@"/bin/bash"];
-		// Detached, so it outlives ArcMod. The shell answers with the installer's process ID, which Cancel needs.
-		task.arguments = @[@"-c", @"nohup /bin/bash \"$0\" > \"$1\" 2>&1 & echo $!", installer, log];
-		NSPipe *started = [NSPipe pipe];
-		task.standardOutput = started;
-		NSMutableDictionary *environment = [NSProcessInfo.processInfo.environment mutableCopy];
-		environment[@"ARCMOD_UPDATE_PID"] = [NSString stringWithFormat:@"%d", getpid()];
-		environment[@"ARCMOD_TAG"] = version;
-		environment[@"ARCMOD_LATER"] = [log stringByAppendingString:@".later"];
-		environment[@"ARCMOD_APP"] = NSBundle.mainBundle.bundlePath;
-		[environment removeObjectForKey:@"DYLD_INSERT_LIBRARIES"];
-		task.environment = environment;
-		NSError *error = nil;
-		if (![task launchAndReturnError:&error]) {
-			ArcModAlert(@"Couldn't start the update", error.localizedDescription);
-			return;
-		}
-		NSData *answer = [started.fileHandleForReading readDataToEndOfFile];
-		pid_t installerID = [[NSString alloc] initWithData:answer encoding:NSUTF8StringEncoding].intValue;
-		if (installerID <= 1) { // kill() takes 0 and negative numbers for whole groups of processes
-			ArcModAlert(@"Couldn't start the update", @"The installer didn't start.");
-			return;
-		}
-		// Quits once the download is checked: the installer waits for this process to end.
-		gUpdate = [ArcModUpdateRun new];
-		gUpdate.installer = installerID;
-		gUpdate.log = log;
-		gUpdate.canWait = source == ArcModTweaksSource();
-		[gUpdate show];
+		NSString *problem = ArcModRunInstaller(source, installer, NO);
+		if (problem) ArcModAlert(@"Couldn't start the update", problem);
 		return;
 	}
 	NSAlert *alert = [NSAlert new];
@@ -1414,7 +1516,7 @@ static NSSwitch *ArcModSettingsSwitch(BOOL on, SEL action, BOOL enabled) {
 	return control;
 }
 
-// Which engine plays Netflix and Spotify. Its own setting, whatever the switch for WebKit says.
+// Which engine plays DRM video and music. Its own setting, whatever the switch for WebKit says.
 static NSPopUpButton *ArcModProtectedVideoChoice(void) {
 	NSPopUpButton *choice = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
 	[choice addItemsWithTitles:@[@"Chromium", @"WebKit"]];
@@ -1422,6 +1524,15 @@ static NSPopUpButton *ArcModProtectedVideoChoice(void) {
 	choice.target = gSettingsTarget;
 	choice.action = @selector(setFairPlay:);
 	choice.enabled = ArcModFairPlayAvailable();
+	return choice;
+}
+static NSPopUpButton *ArcModLowDataChoice(void) {
+	NSPopUpButton *choice = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+	[choice addItemsWithTitles:@[@"Off", @"Low", @"Ultra low"]];
+	[choice selectItemAtIndex:ArcModCurrentDataLevel()];
+	choice.target = gSettingsTarget;
+	choice.action = @selector(setLowData:);
+	choice.enabled = ArcModLowDataAvailable();
 	return choice;
 }
 static NSButton *ArcModSettingsButton(NSString *title, SEL action, BOOL enabled) {
@@ -1575,6 +1686,10 @@ static NSView *ArcModBuildSettingsPane(void) {
 		ArcModSettingsDivider(),
 		ArcModSettingsIntro(@"Control how Little Arc windows open and which sites open in Safari's engine, WebKit, instead of Chromium."),
 		ArcModSettingsGroup(@[
+			ArcModSettingsRow(@"Low data mode", @"For slow or metered connections. Low leaves out ads, trackers and web fonts, and videos wait for you. Ultra low leaves out pictures, video and sound too. Update checks and 5-Second Previews wait until it\u2019s off. The address bar keeps count of about how much you saved. Click it to load everything on a site.",
+				ArcModLowDataChoice()),
+			ArcModSettingsRow(@"Google accounts", @"Open Gemini, Gmail, Calendar and others with the account you choose, such as gemini.google.com/u/1.",
+				ArcModSettingsButton(@"Choose\u2026", @selector(chooseGoogleAccounts:), YES)),
 			ArcModSettingsRow(@"Single Little Arc window", @"Reuse one Little Arc window for external links.",
 				ArcModSettingsSwitch(ArcModOneLittleArc(), @selector(setOneLittleArc:), !agent)),
 			ArcModSettingsRow(@"Picture in picture when you switch windows", @"A video that\u2019s playing pops out when you go to another window or app, and goes back when you return.",
@@ -1583,12 +1698,12 @@ static NSView *ArcModBuildSettingsPane(void) {
 				? @"Only needed on Arc Engine."
 				: @"Lets sites open in Safari\u2019s engine. To swap any site, choose View → Open This Site in WebKit, or in Chromium. Extensions don\u2019t run in WebKit.",
 				ArcModSettingsSwitch(ArcModSafariStreamingOn(), @selector(setSafariStreaming:), ArcModSafariStreamingAvailable())),
-			ArcModSettingsRow(@"Play Netflix and Spotify in", !ArcModSafariStreamingAvailable()
+			ArcModSettingsRow(@"Play DRM video and music in", !ArcModSafariStreamingAvailable()
 				? @"Only needed on Arc Engine."
 				: !ArcModFairPlayAvailable() ? @"Chromium needs macOS 14 and a newer Arc Engine for this."
-				: @"Chromium plays them in the normal tab, with your extensions. WebKit is Safari\u2019s engine, and works here even with \u201cWebKit for some sites\u201d off. Either may ask you to sign in again. Takes effect when you reopen ArcMod.",
+				: @"DRM is the copy protection on streaming sites. Chrome unlocks it with Google\u2019s Widevine, but some sites only trust browsers Google has signed, and ArcMod isn\u2019t one. So Chromium here borrows Apple\u2019s FairPlay: Netflix and Spotify play in a normal tab, with your extensions, and other DRM sites use WebKit. WebKit is Safari\u2019s engine, with FairPlay built in but no extensions. Pick it to play them all there. You may have to sign in again. Takes effect when you reopen ArcMod.",
 				ArcModProtectedVideoChoice()),
-			ArcModSettingsRow(@"Sites in WebKit", [ArcModSafariStreamingSites() componentsJoinedByString:@", "],
+			ArcModSettingsRow(@"DRM sites", [NSString stringWithFormat:@"%@\nThese open in WebKit. Netflix and Spotify don\u2019t while Chromium is picked above.", [ArcModSafariStreamingSites() componentsJoinedByString:@", "]],
 				ArcModSettingsButton(@"Edit…", @selector(editStreamingSites:), ArcModSafariStreamingAvailable())),
 		]),
 		ArcModSettingsDivider(),
@@ -1608,6 +1723,10 @@ static NSView *ArcModBuildSettingsPane(void) {
 				ArcModSettingsButton(@"Play Again", @selector(showWelcome:), ArcModOnboardingAvailable())),
 			ArcModSettingsRow(@"Automatic updates", @"Check GitHub releases daily.",
 				ArcModSettingsSwitch(ArcModAutomaticUpdateChecks(), @selector(setAutomaticUpdates:), ArcModChecksForUpdates())),
+			ArcModSettingsRow(@"Install updates by themselves", ArcModTweaksSource().localTweaks
+					? @"Not for a copy that was built on this Mac, which would lose your own changes."
+					: @"New versions of Arc Mod Mod go in when you quit ArcMod. macOS then asks once more about \"Arc Safe Storage\": choose Always Allow.",
+				ArcModSettingsSwitch(ArcModInstallsByItself(), @selector(setInstallsUpdates:), ArcModCanInstallByItself())),
 		] arrayByAddingObjectsFromArray:versions]),
 	]];
 	cards.orientation = NSUserInterfaceLayoutOrientationVertical;
@@ -1746,8 +1865,8 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 - (void)editStreamingSites:(id)sender {
 	(void)sender;
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = @"Sites that open in WebKit";
-	alert.informativeText = @"One site per line (or separated by commas), like disneyplus.com. Its subdomains count too. Swapping a site in the View menu adds or removes it here.";
+	alert.messageText = @"DRM sites";
+	alert.informativeText = @"These open in WebKit, which can play them. One site per line (or separated by commas), like disneyplus.com. Its subdomains count too. Swapping a site in the View menu adds or removes it here.";
 	NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 300, 140)];
 	scroll.hasVerticalScroller = YES;
 	scroll.borderType = NSBezelBorder;
@@ -1777,7 +1896,16 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 - (void)setDeveloperMenu:(NSSwitch *)sender {
 	[NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:ArcModDeveloperMenuKey];
 }
-- (void)setAutomaticUpdates:(NSSwitch *)sender { ArcModSetAutomaticUpdateChecks(sender.state == NSControlStateValueOn); }
+- (void)setAutomaticUpdates:(NSSwitch *)sender {
+	ArcModSetAutomaticUpdateChecks(sender.state == NSControlStateValueOn);
+	dispatch_async(dispatch_get_main_queue(), ^{ ArcModRefreshSettingsPane(); }); // installing by itself needs the check
+}
+- (void)chooseGoogleAccounts:(NSButton *)sender { ArcModChooseGoogleAccounts(sender.window); }
+- (void)setLowData:(NSPopUpButton *)sender { ArcModSetDataLevel(sender.indexOfSelectedItem); }
+- (void)setInstallsUpdates:(NSSwitch *)sender {
+	[NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:ArcModInstallUpdatesKey];
+	ArcModInstallInBackground(); // if the last check found one
+}
 - (void)rename:(id)sender { if (self.nameField) ArcModRename(self.nameField.stringValue); }
 - (void)importFromArc:(id)sender { ArcModImportFromArc(); }
 - (void)update:(id)sender { ArcModUpdate(ArcModBaseSource()); }
@@ -1853,6 +1981,7 @@ static void ArcModItemSelected(id self, SEL command, id item) {
 	dispatch_async(dispatch_get_main_queue(), ^{
 		ArcModExtendMaxPane(window);
 		if (!own) ArcModExtendGeneralPane(window);
+		ArcModExtendLinksPane(window);
 	});
 }
 
@@ -1863,7 +1992,7 @@ static void ArcModSettingsShowWindow(id self, SEL command, id sender) {
 	NSString *selected = window.toolbar.selectedItemIdentifier;
 	if (![selected isEqualToString:ArcModSettingsItem] && (gSettingsPane || ![selected isEqualToString:@"general"])) ArcModHideSettingsPane();
 	gOriginalSettingsShowWindow(self, command, sender);
-	dispatch_async(dispatch_get_main_queue(), ^{ ArcModExtendMaxPane(window); ArcModExtendGeneralPane(window); }); // Arc can open Settings on Max directly
+	dispatch_async(dispatch_get_main_queue(), ^{ ArcModExtendMaxPane(window); ArcModExtendGeneralPane(window); ArcModExtendLinksPane(window); }); // Arc can open Settings on Max directly
 }
 
 // How far macOS moved the app itself in memory. It isn't always the first image: the live tests load their probe before it,
@@ -2222,6 +2351,7 @@ __attribute__((constructor)) static void ArcModInit(void) {
 	ArcModEnsureSingleInstance();
 	ArcModProtectDefaultBrowser();
 	ArcModNoteNewInstall();
+	ArcModInstallUpdateCard();
 	ArcModEnsureKeychainProfile();
 	ArcModApplyLittleArcSetting();
 	ArcModSettleFairPlay();
@@ -2245,6 +2375,10 @@ __attribute__((constructor)) static void ArcModInit(void) {
 	ArcModInstallClipImage();
 	ArcModInstallNotes();
 	ArcModInstallAgents();
+	ArcModInstallLowData();
+	ArcModInstallReader(); // before the menus
+	ArcModWatchDataLevel(^{ ArcModRefreshSettingsPane(); });
+	ArcModInstallAddressRoutes(); // last, so that the others see where an address goes
 	ArcModWatchLaunch();
 	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
 	ArcModApplyFlagOverrides(defaults);
@@ -2287,11 +2421,18 @@ __attribute__((constructor)) static void ArcModInit(void) {
 		// At most one release check a day: 15 s after launch, then whenever the hourly timer finds the last one stale.
 		void (^checkIfDue)(void) = ^{
 			NSDate *checked = [NSUserDefaults.standardUserDefaults objectForKey:ArcModLastUpdateCheckKey];
-			if (ArcModAutomaticUpdateChecks() && (![checked isKindOfClass:NSDate.class] || -checked.timeIntervalSinceNow > 20 * 60 * 60))
+			if (ArcModAutomaticUpdateChecks() && !ArcModSavesData() && (![checked isKindOfClass:NSDate.class] || -checked.timeIntervalSinceNow > 20 * 60 * 60))
 				ArcModCheckForUpdates(nil);
 		};
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), checkIfDue);
 		[NSTimer scheduledTimerWithTimeInterval:60 * 60 repeats:YES block:^(__unused NSTimer *timer) { checkIfDue(); }];
+		// In low data mode, updates and previews wait. An update that was found before is fetched afterwards.
+		ArcModPreviewsWait = ArcModSavesData;
+		ArcModPreviewsWaitChanged();
+		ArcModWatchDataLevel(^{
+			ArcModPreviewsWaitChanged();
+			if (!ArcModSavesData()) { checkIfDue(); ArcModInstallInBackground(); }
+		});
 		gLaunchedAt = CFAbsoluteTimeGetCurrent();
 		gLaunch.launched = YES;
 		gLaunch.plain = [note.userInfo[NSApplicationLaunchIsDefaultLaunchKey] boolValue];

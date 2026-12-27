@@ -91,8 +91,31 @@ int main(void) {
 		[firstIcon mouseExited:dummy];
 		assert([firstIcon.contentTintColor isEqual:NSColor.secondaryLabelColor]);
 
+		// Share lifts the card off the page, once, and leaves the live one hidden under it until it's back.
+		NSWindow *window = [[NSWindow alloc] initWithContentRect:root.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO]; // never shown
+		window.releasedWhenClosed = NO;
+		window.contentView = root;
+		NSImage *picture = [NSImage imageWithSize:NSMakeSize(412, 531) flipped:NO drawingHandler:^BOOL(NSRect rect) { [NSColor.blueColor setFill]; NSRectFill(rect); return YES; }];
+		ArcModCardArt *art = [ArcModCardArt artFromImage:[picture CGImageForProposedRect:NULL context:nil hints:nil]];
+		NSView *live = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 360)];
+		[pane addSubview:live];
+		[pane setValue:live forKey:@"_card"];
+		[pane setValue:art forKey:@"_art"];
+		ArcModCardStage *(^stage)(void) = ^ArcModCardStage *{ for (NSView *view in tabs.subviews) if ([view isKindOfClass:ArcModCardStage.class]) return (ArcModCardStage *)view; return nil; };
+		[(ArcModMemberPane *)pane share:nil];
+		assert(stage() && NSEqualRects(stage().frame, tabs.bounds) && live.alphaValue == 0);
+		[(ArcModMemberPane *)pane share:nil];
+		assert(tabs.subviews.lastObject == stage());
+		[stage() close];
+		[NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.8]];
+		assert(!stage() && live.alphaValue == 1);
+		// It can be shared again, and goes when the page does.
+		[(ArcModMemberPane *)pane share:nil];
+		assert(stage());
+
 		// Closing restores General to its original container and scroll state.
 		ArcModCloseMemberPage();
+		assert(!stage());
 		assert(general.superview == tabs);
 		assert(NSMinY(inner.contentView.bounds) == 0);
 		assert(inner.hasVerticalScroller == YES);

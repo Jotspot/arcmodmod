@@ -80,11 +80,23 @@ Make a note or an Easel from the + menu, and find them again in the Library. Rig
 
 A few things didn’t make it. The share buttons in notes and Easels don’t do anything yet, there’s no Boost Gallery, and Easels or Boosts you made with Arc stay on its servers. Deleting a note deletes it for good.
 
+## Just the article
+
+Press Option-Command-R and the page around the article goes away: no banners, no sidebar, no “you might also like”. Pick one of six themes, and change the font, size and spacing from the icon in the address bar. Esc brings the page back as it was. It can’t read what a paywall is holding back.
+
+The reader is [Yab](https://github.com/yetanotherbrowser/yab)’s, and it’s lovely.
+
+## When the Wi-Fi is bad
+
+There’s a low data mode, for trains, hotels and phone hotspots. Low skips ads, trackers and web fonts. Ultra low skips pictures and video too. None of it gets downloaded, and the address bar keeps a rough count of what you saved.
+
 ## You still get a card
 
 <img align="left" src="art/shots/card.webp" width="250" alt="A red and cream member card made out to Arc Mod Mod, Ancient Spy.">
 
 The welcome is back, music included, and so is the member card. Put any name you like on it. Roll the dice for a new design.
+
+Then press the share button under it. The card picks itself up, turns over and waits for you to poke it. Copy it, save it, send it, or drag it straight into a chat.
 
 Ours says Ancient Spy. We don’t know why either.
 
@@ -94,7 +106,7 @@ Ours says Ancient Spy. We don’t know why either.
 
 <img src="art/shots/settings.webp" width="100%" alt="The ArcMod tab in Settings, with a purple banner covered in tools and switches for the sidebar badge, the menu, the app icon and the app’s name.">
 
-Extension icons were being drawn a bit too small, so we fixed that. The site settings menu now scrolls when it’s taller than your screen. You can use any picture as the app icon, and import from Dia, Zen, Helium and Yab as well as the usual browsers. If you switch windows while a video is playing, it follows you in a little window. Netflix and Spotify play through Safari’s engine, which was ArcMod’s work; we added a menu item that moves any other site over too.
+Extension icons were being drawn a bit too small, so we fixed that. The site settings menu now scrolls when it’s taller than your screen. You can use any picture as the app icon, and import from Dia, Zen, Helium and Yab as well as the usual browsers. If Gemini keeps opening with the wrong Google account, Settings → Links has a button for that, app by app. Arc’s old help links go to the Internet Archive’s copies, since the pages themselves stopped working here. If you switch windows while a video is playing, it follows you in a little window. Netflix and Spotify play through Safari’s engine, which was ArcMod’s work; we added a menu item that moves any other site over too.
 
 ## Things you might ask
 
@@ -104,7 +116,7 @@ Extension icons were being drawn a bit too small, so we fixed that. The site set
 
 **Why does my Mac ask about “Arc Safe Storage”?** That’s the Keychain item that unlocks your cookies and saved logins. Choose Always Allow. You’ll be asked again after every update, because we don’t have a paid Apple certificate.
 
-**How do I update it?** ArcMod and Arc Mod Mod are both checked once a day. When we have a new version, Settings and the ArcMod menu offer it. When ArcMod has one, you’ll see that too, but it reaches you through us after we’ve tried our changes on it. That includes security fixes, so there can be a delay. If you go to update ArcMod by yourself first, we’ll warn you: it takes our changes out, and things may break until our version is ready.
+**How do I update it?** ArcMod and Arc Mod Mod are both checked once a day. When we have a new version, Settings and the ArcMod menu offer it. When ArcMod has one, you’ll see that too, but it reaches you through us after we’ve tried our changes on it. That includes security fixes, so there can be a delay. If you go to update ArcMod by yourself first, we’ll warn you: it takes our changes out, and things may break until our version is ready. If you’d rather not think about it, there’s a switch in Settings → ArcMod that installs our updates when you quit.
 
 **How do I get rid of it?** Quit ArcMod and run this. It lists what it found and asks first, then moves the app and everything it kept to the Trash. Arc isn’t touched.
 
@@ -118,7 +130,7 @@ curl -fsSL https://github.com/Jotspot/arcmodmod/releases/latest/download/uninsta
 
 ## Thanks
 
-To [ArcMod](https://github.com/CryogenicPlanet/arc), which did the hard part, and to [Cra](https://github.com/crabrowser/cra), which worked out how to play protected video. To [Yab](https://github.com/yetanotherbrowser/yab), whose agents ours are based on ([what we used](THIRD_PARTY_NOTICES.md#yab)). To everyone who made Arc: we miss you, and we’re sorry about your banner.
+To [ArcMod](https://github.com/CryogenicPlanet/arc), which did the hard part, and to [Cra](https://github.com/crabrowser/cra), which worked out how to play protected video. To [Yab](https://github.com/yetanotherbrowser/yab), whose agents ours are based on and whose reader we use ([what we used](THIRD_PARTY_NOTICES.md#yab)). To everyone who made Arc: we miss you, and we’re sorry about your banner.
 
 <p align="center"><img src="art/end.webp" width="100%" alt="Thanks for reading. Have some cheese."></p>
 

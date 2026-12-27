@@ -1,13 +1,13 @@
 #!/bin/bash
 # ArcMod's Update button, in a build with the __REPO__ tweaks (Contents/Resources/arcmod-addon-install.sh). Every release has an
 # installer that knows its own checksums (site/install-addon.sh), so this gets the new release's and runs it. ArcMod sets
-# ARCMOD_TAG (the release it offered), ARCMOD_UPDATE_PID and ARCMOD_APP.
+# ARCMOD_TAG (the release it offered), ARCMOD_UPDATE_PID and ARCMOD_APP, and ARCMOD_QUIET when nobody asked for the update.
 set -euo pipefail
 tag="${ARCMOD_TAG:-}"
 fail() {
   echo "$1"
   echo "ARCMOD-UPDATE-FAILED"
-  [ -n "${ARCMOD_NO_OPEN:-}" ] || osascript -e 'on run argv' -e 'display alert "ArcMod couldn'"'"'t update" message (item 1 of argv)' -e 'end run' "$1" >/dev/null 2>&1 || true
+  [ -n "${ARCMOD_NO_OPEN:-}${ARCMOD_QUIET:-}" ] || osascript -e 'on run argv' -e 'display alert "ArcMod couldn'"'"'t update" message (item 1 of argv)' -e 'end run' "$1" >/dev/null 2>&1 || true
   exit 1
 }
 [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Not a release: $tag"

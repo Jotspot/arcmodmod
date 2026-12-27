@@ -52,15 +52,22 @@ over_upstream_then_update() {
   local start end; start="$(sed -n 's/^CODE_START="\(.*\)"/\1/p' "$addon/install.sh")"; end="$(sed -n 's/^CODE_END="\(.*\)"/\1/p' "$addon/install.sh")"
   patched="$(head -c "$end" "$B/fake/$exe" | tail -c +"$((start + 1))" | shasum -a 256 | cut -d' ' -f1)"
   sed -e "s/^PATCHED_SHA=.*/PATCHED_SHA=\"$patched\"/" -e "s/^ADDON_SHA=.*/ADDON_SHA=\"$(shasum -a 256 "$next/addon" | cut -d' ' -f1)\"/" "$addon/install.sh" > "$next/install.sh"
-  touch "$A/Icon"$'\r'; xattr -w com.apple.FinderInfo "$(printf 'x%.0s' {1..32})" "$A" 2>/dev/null
+  # an icon chosen in Settings: a file, and the folder's flag for it
+  echo chosen > "$A/Icon"$'\r'; xattr -wx com.apple.FinderInfo 0000000000000000040000000000000000000000000000000000000000000000 "$A"
+  # As in the background: quiet, for when ArcMod is quit, and after one that the Mac cut off.
+  mkdir "$B/dest/.ArcMod-update.1.app"; touch "$B/home/later"
   sleep 25 & local pid=$!
-  install "$A/Contents/Resources/arcmod-addon-install.sh" file:///nowhere ARCMOD_ADDON_URL="file://$next/addon" ARCMOD_INSTALLER_URL="file://$next/install.sh" ARCMOD_TAG=v99.0.0 ARCMOD_UPDATE_PID=$pid ARCMOD_APP="$A" & local job=$!
+  install "$A/Contents/Resources/arcmod-addon-install.sh" file:///nowhere ARCMOD_ADDON_URL="file://$next/addon" ARCMOD_INSTALLER_URL="file://$next/install.sh" ARCMOD_TAG=v99.0.0 ARCMOD_UPDATE_PID=$pid ARCMOD_APP="$A" ARCMOD_QUIET=1 ARCMOD_LATER="$B/home/later" & local job=$!
   for _ in $(seq 1 100); do said ARCMOD-UPDATE-READY && break; sleep 0.2; done
   expect "wasn't ready while ArcMod was open" said ARCMOD-UPDATE-READY
   expect "changed the app while ArcMod was open" test "$(info "$A" ArcModAddonVersion)" = "$now"
   kill $pid 2>/dev/null; wait $pid 2>/dev/null; wait $job || bad "the update failed"
+  expect "would open ArcMod after it was quit" test ! -e "$B/home/later"
   expect "not on the next version" test "$(info "$A" ArcModAddonVersion)" = v99.0.0
   expect "a dropped patch is still there" test "$(code "$A")" = "$(code "$B/fake")"
+  expect "the chosen icon is gone" grep -q chosen "$A/Icon"$'\r'
+  expect "the app isn't marked as having an icon" test "$(xattr -px com.apple.FinderInfo "$A" | tr -d ' \n' | cut -c17-20)" = 0400
+  rm "$A/Icon"$'\r'; xattr -d com.apple.FinderInfo "$A" # which a strict check doesn't allow
   expect "the update's signature is bad" codesign --verify --deep --strict "$A"; expect "left files behind" tidy
 }
 changed_app_needs_the_dmg() {

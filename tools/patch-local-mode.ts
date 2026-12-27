@@ -10,6 +10,8 @@ import { localCloseBridge, localCloseBridgeOffset } from "./local-close-bridge";
 import { finalApp, stagedApp } from "./build-paths";
 import { boostsPatches } from "./boosts-bridge";
 import { documentsPatches } from "./documents-bridge";
+import { readerRowPatches } from "./reader-row-patch";
+import { updateCardPatches } from "./update-card-patch";
 import { calendarColorBridge, calendarColorBridgeAddress, calendarColorSites } from "./calendar-color-bridge";
 import { savedIconsBridge, savedIconsBridgeAddress, savedIconsOriginal, savedIconsReplacement, savedIconsSite } from "./saved-icons-bridge";
 import { littleArcBridge, littleArcBridgeAddress, littleArcOriginal, littleArcSiteReplacement } from "./little-arc-bridge";
@@ -339,7 +341,7 @@ const onboardingFinishedWords = [
 const onboardingFinishedBridge = Buffer.alloc(80);
 onboardingFinishedWords.forEach((word, i) => onboardingFinishedBridge.writeUInt32LE(word, i * 4));
 onboardingFinishedBridge.write("ArcModOnboardingFinished", onboardingFinishedWords.length * 4, "ascii");
-const patches: readonly Patch[] = [
+export const patches: readonly Patch[] = [
   ...sharing,
   ...calendarColorSites,
   { address: calendarColorBridgeAddress, original: Buffer.alloc(calendarColorBridge.length), replacement: calendarColorBridge },
@@ -389,6 +391,8 @@ const patches: readonly Patch[] = [
   { address: 0x100fcc068n, original: analyticsLiveInit, replacement: noopAnalyticsLiveInit },
   ...boostsPatches,
   ...documentsPatches,
+  ...updateCardPatches,
+  ...readerRowPatches,
 ];
 
 export const patchLocalMode = (source: Buffer): Buffer => {

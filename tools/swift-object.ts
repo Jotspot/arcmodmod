@@ -1,4 +1,4 @@
-// The Swift in ArcMod.dylib (mods/local/BoostStore.swift, EaselStore.swift and LocalLibrary.swift): compiled on its own, then linked with the Objective-C by clang.
+// The Swift in ArcMod.dylib (mods/local/BoostStore.swift, EaselStore.swift, LocalLibrary.swift and the reader's): compiled on its own, then linked with the Objective-C by clang.
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -14,7 +14,8 @@ export const swiftObject = (root: string): readonly string[] => {
   mkdirSync(dirname(object), { recursive: true });
   const target = "arm64-apple-macos13.0";
   run(["xcrun", "swiftc", "-O", "-parse-as-library", "-warnings-as-errors", "-swift-version", "5", "-whole-module-optimization", "-module-name", "ArcModStores", "-target", target,
-    "-emit-object", join(root, "mods/local/BoostStore.swift"), join(root, "mods/local/EaselStore.swift"), join(root, "mods/local/LocalLibrary.swift"), "-o", object]);
+    "-emit-object", join(root, "mods/local/BoostStore.swift"), join(root, "mods/local/EaselStore.swift"), join(root, "mods/local/LocalLibrary.swift"),
+    ...["ReaderPage", "ReaderThemes", "ReaderPanel"].map((name) => join(root, `mods/local/${name}.swift`)), "-o", object]);
   const toolchain = dirname(dirname(run(["xcrun", "--find", "swiftc"])));
   return [object, "-L", join(run(["xcrun", "--show-sdk-path"]), "usr/lib/swift"), "-L", join(toolchain, "lib/swift/macosx"), "-Wl,-rpath,/usr/lib/swift"];
 };

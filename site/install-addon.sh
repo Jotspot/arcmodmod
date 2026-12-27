@@ -5,7 +5,8 @@
 # an installed ArcMod of the same version is used instead when every file in it checks out, so most updates only download the
 # add-on. Everything happens in a copy, which is checked before it takes the old app's place. Based on site/install.sh.
 #
-# ArcMod's Update button gets here through Contents/Resources/arcmod-addon-install.sh, with ARCMOD_UPDATE_PID and ARCMOD_APP.
+# ArcMod's Update button gets here through Contents/Resources/arcmod-addon-install.sh, with ARCMOD_UPDATE_PID and ARCMOD_APP,
+# and ARCMOD_QUIET for an update nobody asked for, which fails without an alert.
 # For tests: ARCMOD_BASE_URL and ARCMOD_ADDON_URL (the checksums still count), ARCMOD_DEST and ARCMOD_NO_OPEN.
 set -euo pipefail
 
@@ -87,18 +88,20 @@ hush() {
 }
 say() { hush; printf '%s\n' "$*"; }
 launch() { [ -n "${ARCMOD_NO_OPEN:-}" ] || open "$app"; }
+# Not after someone quit ArcMod to be done with it: the file says the update was left for then.
+reopen() { if [ -n "${ARCMOD_LATER:-}" ] && [ -e "$ARCMOD_LATER" ]; then rm -f "$ARCMOD_LATER"; else launch; fi; }
 report() {
   [ -n "$updating" ] && [ -z "$reported" ] || return 0
   reported=1
   say "ARCMOD-UPDATE-FAILED"
-  if [ -z "${ARCMOD_NO_OPEN:-}" ]; then
+  if [ -z "${ARCMOD_NO_OPEN:-}${ARCMOD_QUIET:-}" ]; then
     osascript - "$1" >/dev/null 2>&1 <<'EOF' || true
 on run argv
   display alert "ArcMod couldn't update" message (item 1 of argv)
 end run
 EOF
   fi
-  if [ -n "$closed" ] && [ -d "$app" ]; then launch || true; fi
+  if [ -n "$closed" ] && [ -d "$app" ]; then reopen || true; fi
 }
 fail() { failed=1; say "$*"; report "$*"; exit 1; }
 cleanup() {
@@ -126,7 +129,7 @@ put() {
     at=$((at + length))
   done < "$1"
 }
-# The icon chosen in Settings → Icon sits on the app's folder, which signing doesn't allow. ArcMod puts it back when it opens.
+# The icon chosen in Settings → Icon sits on the app's folder, which signing doesn't allow. It's put back once the app is signed.
 strip() { rm -f "$1/Icon"$'\r' && xattr -cr "$1"; }
 
 # An installed ArcMod of the right version, with an earlier add-on taken back out of its executable.
@@ -178,6 +181,17 @@ add_tweaks() {
   codesign --force --sign - --timestamp=none "$new" 2>/dev/null
   spin "one last check"
   codesign --verify --deep --strict "$new" 2>/dev/null || fail "The finished app's signature didn't check out, so nothing was installed."
+}
+
+# The Dock keeps showing the icon the app has when it's put in place, so the chosen one has to be on it by then. Without it, ArcMod does this when it opens.
+keep_icon() {
+  local icon="$app/Icon"$'\r' flag
+  [ -f "$icon" ] || return 0
+  flag="$(xattr -px com.apple.FinderInfo "$app" 2>/dev/null | tr -d ' \n')" || return 0
+  [ -n "$flag" ] || return 0
+  cp -p "$icon" "$new/Icon"$'\r' 2>/dev/null || return 0
+  xattr -d com.apple.quarantine "$new/Icon"$'\r' 2>/dev/null || true
+  xattr -wx com.apple.FinderInfo "$flag" "$new" 2>/dev/null || rm -f "$new/Icon"$'\r'
 }
 
 # Two renames in the same folder: the old app is only moved aside, and comes back if the new one can't take its place.
@@ -236,6 +250,8 @@ main() {
     [ "${major:-0}" -le "$ENGINE_MAJOR" ] || fail "Your ArcMod data is from a newer browser engine ($major) than these tweaks have ($ENGINE_MAJOR), and opening it could lose data. Wait for their next release."
   fi
   take_lock
+  # Left by an update that was cut off, as when the Mac shut down. With the lock, no other installer is using them.
+  rm -rf "$(dirname "$app")"/.ArcMod-update.*.app
   work="$(mktemp -d)"
   new="$(dirname "$app")/.ArcMod-update.$$.app"
 
@@ -265,12 +281,13 @@ main() {
     running && fail "ArcMod was opened meanwhile, so nothing was changed. Quit it and run this again."
   fi
   trap '' TERM INT HUP   # nothing stops it halfway
+  keep_icon
   swap
   if [ -z "$updating" ]; then
     say "Recombobulated. ArcMod is in $(dirname "$app"), and it's opening now."
     say "macOS will ask to let ArcMod use \"Arc Safe Storage\": choose Always Allow."
   fi
-  if [ -n "${ARCMOD_LATER:-}" ] && [ -e "$ARCMOD_LATER" ]; then rm -f "$ARCMOD_LATER"; else launch; fi   # they quit it to be done with it
+  reopen
 }
 
 # Last, so a download that's cut off runs nothing.

@@ -35,3 +35,6 @@ BOOL ArcModWriteFollowUp(NSArray<NSDictionary<NSString *, NSString *> *> *earlie
 NSString *ArcModFollowUpSearch(NSArray<NSDictionary<NSString *, NSString *> *> *earlier, NSString *question, void (^begun)(void (^cancel)(void)));
 /// Answers what Arc Max's features ask from a local agent instead of The Browser Company's server.
 void ArcModInstallTidyTabs(void);
+/// Set by ArcMod.m: whether 5-Second Previews should wait, as they download the page under the pointer. The user's own switch stays as it is.
+extern BOOL (*ArcModPreviewsWait)(void);
+void ArcModPreviewsWaitChanged(void);

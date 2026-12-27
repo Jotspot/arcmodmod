@@ -1,4 +1,5 @@
 #import "MemberCard.h"
+#import "CardShare.h"
 #import "GiftArc.h"
 #import "Log.h"
 #import <dlfcn.h>
@@ -13,7 +14,7 @@
 // The design is the one Arc saved in StorableMembershipCard.json, which an import from Arc brings along. ArcMod only reads that
 // file; a new design is kept in ArcMod's settings.
 
-static NSString *const kKey = @"ArcModMemberCard"; // name, joined, design
+static NSString *const kKey = @"ArcModMemberCard"; // name, joined, design, and which card the file of its picture is of
 // Measured from Arc's Account page.
 static const CGFloat kCardWidth = 240, kCardHeight = 360, kCardLeft = 35, kTop = 50, kBoxLeft = 309, kBoxWidth = 340, kInset = 16, kShadow = 40;
 
@@ -429,8 +430,14 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 	NSDictionary *_design, *_arcDesign;
 	NSTextField *_name;
 	NSMenuItem *_original;
-	NSImage *_shared; // the picture of this card for sharing, made only when asked for
+	NSButton *_share;
+	NSProgressIndicator *_busy; // in place of that icon, while someone waits for the picture
+	ArcModCardArt *_art; // of this card, for sharing
+	NSUInteger _round; // which card that is
+	BOOL _preparing;
+	NSMutableArray<void (^)(ArcModCardArt *)> *_waiting;
 	BOOL _seenVisible;
+	__weak ArcModCardStage *_stage; // while the card is being shared
 }
 
 - (void)dealloc {
@@ -457,6 +464,8 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 		icon.frame = NSMakeRect(kCardLeft + kCardWidth / 2 - 40 + 40 * (CGFloat)index - 16, kTop + kCardHeight + 25, 32, 32);
 		[self addSubview:icon];
 	}];
+	_share = icons.firstObject;
+	_waiting = [NSMutableArray new];
 
 	NSPopUpButton *more = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
 	[more addItemWithTitle:@""];
@@ -524,6 +533,7 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 // mounted while the window is visible, and tear it down completely when the window closes or is hidden behind other windows.
 - (void)viewDidMoveToWindow {
 	[super viewDidMoveToWindow];
+	if (!self.window) [_stage removeFromSuperview];
 	_seenVisible = NO;
 	NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
 	for (NSNotificationName name in @[NSWindowDidBecomeKeyNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowWillCloseNotification]) {
@@ -539,6 +549,7 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 	_card.accessibilityLabel = [NSString stringWithFormat:@"Arc Card, %@, %@", Name(), _design[@"title"]];
 	_picture.card = _card;
 	if (_card) [_picture addSubview:_card];
+	if (_stage) _card.alphaValue = 0; // it's in the user's hand
 }
 - (void)windowChanged:(NSNotification *)change {
 	if (!self.window) return;
@@ -547,6 +558,7 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 	if (!occluded) _seenVisible = YES;
 	if (!closing && self.window.visible && (!occluded || !_seenVisible)) {
 		if (!_card) [self mountCard];
+		[self prepareSoon:_round];
 	} else if (_card) {
 		[_card removeFromSuperview];
 		_card = nil;
@@ -557,7 +569,9 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 // Only the card and what's written about it changes; the page stays.
 - (void)showCard {
 	_design = Design();
-	_shared = nil;
+	_art = nil;
+	_preparing = NO;
+	_round++;
 	[self mountCard];
 	_name.stringValue = Name();
 	BOOL changed = NO;
@@ -567,18 +581,96 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 	[self windowChanged:nil];
 }
 
-- (NSImage *)sharePicture {
-	NSDictionary *design = _shared ? nil : (_design ?: Design());
-	if (design) _shared = SharePicture(Name(), Joined(), design);
-	return _shared;
+// Arc takes most of a second to make its picture, on the main thread, and two more to draw it, which can be done elsewhere. So it's made ahead, while the user
+// isn't doing anything, and kept in a file for as long as the card stays the same.
+- (NSString *)pictureKey {
+	NSDate *joined = Joined();
+	NSInteger years = [NSCalendar.currentCalendar components:NSCalendarUnitYear fromDate:joined toDate:NSDate.date options:0].year; // there's a stamp for each
+	return [NSString stringWithFormat:@"1|%@|%.0f|%ld|%@|%@|%@|%@", Name(), joined.timeIntervalSince1970, (long)years, _design[@"title"], _design[@"shapeName"], _design[@"paletteNumber"], [_design[@"backgroundBlobInfo"] componentsJoinedByString:@","]];
+}
+- (void)prepareSoon:(NSUInteger)round {
+	if (_art || _preparing || round != _round || !_card || !self.window.visible) return;
+	BOOL kept = [Saved(@"picture", NSString.class) isEqual:self.pictureKey];
+	if (kept || _waiting.count || CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType) > 1) return [self prepare];
+	[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(prepareLater) object:nil];
+	[self performSelector:@selector(prepareLater) withObject:nil afterDelay:0.5];
+}
+- (void)prepareLater { [self prepareSoon:_round]; }
+- (void)prepare {
+	if (_art || _preparing) return;
+	if (!_design || !Ready()) return [self prepared:nil];
+	static dispatch_queue_t queue;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ queue = dispatch_queue_create("arcmod.card", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0)); });
+	_preparing = YES;
+	NSUInteger round = _round;
+	NSString *key = self.pictureKey, *folder = Folder(NSBundle.mainBundle.infoDictionary[@"CFBundleName"] ?: @"ArcMod"), *file = [folder stringByAppendingPathComponent:@"ArcMod Card.png"];
+	__weak ArcModMemberPane *weak = self;
+	void (^done)(ArcModCardArt *) = ^(ArcModCardArt *art) { ArcModMemberPane *pane = weak; if (pane && round == pane->_round) [pane prepared:art]; };
+	void (^make)(void) = ^{
+		ArcModMemberPane *pane = weak;
+		if (!pane || round != pane->_round) return;
+		NSImage *picture = SharePicture(Name(), Joined(), pane->_design);
+		id image = (__bridge id)[picture CGImageForProposedRect:NULL context:nil hints:nil];
+		dispatch_async(queue, ^{
+			ArcModCardArt *art = [ArcModCardArt artFromImage:(__bridge CGImageRef)image];
+			BOOL wrote = [art.png writeToFile:file options:NSDataWritingAtomic error:NULL];
+			dispatch_async(dispatch_get_main_queue(), ^{
+				ArcModMemberPane *now = weak;
+				if (wrote) Save(@"picture", now && round == now->_round ? key : nil); // the file may be of a card that has changed since
+				done(art);
+			});
+		});
+	};
+	if (![Saved(@"picture", NSString.class) isEqual:key]) return make();
+	dispatch_async(queue, ^{
+		ArcModCardArt *art = [ArcModCardArt artFromFile:file];
+		dispatch_async(dispatch_get_main_queue(), ^{ if (art) done(art); else make(); });
+	});
+}
+- (void)prepared:(ArcModCardArt *)art {
+	_preparing = NO;
+	_art = art;
+	[_busy removeFromSuperview];
+	_busy = nil;
+	_share.hidden = NO;
+	NSArray *waiting = _waiting.copy;
+	[_waiting removeAllObjects];
+	for (void (^then)(ArcModCardArt *) in waiting) then(art);
+}
+- (void)withArt:(void (^)(ArcModCardArt *))then {
+	if (_art) return then(_art);
+	[_waiting addObject:[then copy]];
+	if (!_busy) {
+		_busy = [[NSProgressIndicator alloc] initWithFrame:NSInsetRect(_share.frame, 8, 8)];
+		_busy.style = NSProgressIndicatorStyleSpinning;
+		_busy.controlSize = NSControlSizeSmall;
+		_busy.accessibilityLabel = @"Getting your card ready";
+		[self addSubview:_busy];
+		[_busy startAnimation:nil];
+		_share.hidden = YES;
+	}
+	// Once that can be seen.
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 20), dispatch_get_main_queue(), ^{ [self prepare]; });
 }
 
-- (void)share:(NSButton *)sender {
-	NSImage *picture = [self sharePicture];
-	if (picture) [[[NSSharingServicePicker alloc] initWithItems:@[picture]] showRelativeToRect:sender.bounds ofView:sender preferredEdge:NSRectEdgeMaxY];
+- (void)cardIsBack { _stage = nil; _card.alphaValue = 1; }
+- (void)share:(__unused NSButton *)sender {
+	if (_stage || (!_art && _waiting.count)) return;
+	[self withArt:^(ArcModCardArt *art) { [self lift:art]; }];
+}
+- (void)lift:(ArcModCardArt *)art {
+	NSView *page = self.enclosingScrollView ?: self, *card = _card;
+	if (!self.window || _stage) return;
+	if (!art || !card) { Log(@"no picture of the card to share"); return NSBeep(); }
+	// What can be seen of the page, below the window's toolbar.
+	NSView *over = page.superview ?: page;
+	__weak ArcModMemberPane *weak = self;
+	_stage = [ArcModCardStage showOver:over art:art card:[over convertRect:card.bounds fromView:card] save:^{ [weak savePicture:nil]; } closed:^{ [weak cardIsBack]; }];
+	if (_stage) card.alphaValue = 0;
 }
 - (void)shareArcMod:(NSButton *)sender {
-	ArcModShareArcModMod(sender, sender.bounds);
+	ArcModShareArcModMod(sender);
 }
 - (void)savePicture:(__unused id)sender {
 	if (!self.window) return;
@@ -587,12 +679,12 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 	NSWindow *window = self.window;
 	[panel beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
 		if (response != NSModalResponseOK) return;
-		CGImageRef picture = [[self sharePicture] CGImageForProposedRect:NULL context:nil hints:nil]; // the sheet keeps the card from changing
-		NSData *data = picture ? [[[NSBitmapImageRep alloc] initWithCGImage:picture] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
-		NSError *error;
-		if (!data) { NSBeep(); return; }
-		if ([data writeToURL:panel.URL options:NSDataWritingAtomic error:&error]) return;
-		dispatch_async(dispatch_get_main_queue(), ^{ [[NSAlert alertWithError:error] beginSheetModalForWindow:window completionHandler:nil]; });
+		[self withArt:^(ArcModCardArt *art) {
+			NSError *error;
+			if (!art) return NSBeep();
+			if ([art.png writeToURL:panel.URL options:NSDataWritingAtomic error:&error]) return;
+			dispatch_async(dispatch_get_main_queue(), ^{ [[NSAlert alertWithError:error] beginSheetModalForWindow:window completionHandler:nil]; });
+		}];
 	}];
 }
 

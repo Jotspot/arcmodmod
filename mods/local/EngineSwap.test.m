@@ -57,6 +57,7 @@ int main(void) {
 	@autoreleasepool {
 		[NSApplication sharedApplication];
 		[NSUserDefaults.standardUserDefaults removePersistentDomainForName:NSBundle.mainBundle.bundleIdentifier];
+		NSArray *first = ArcModSafariStreamingSites();
 		ArcModInstallSafariStreaming();
 		Check(ArcModSafariStreamingOn(), @"available with the engine's classes");
 		NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 900, 600) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
@@ -78,7 +79,7 @@ int main(void) {
 		ArcModSwapEngine(window);
 		Turn();
 		Check(!HasWebKit(large) && !HasWebKit(small), @"back to Chromium, in both tabs");
-		Check([ArcModSafariStreamingSites() isEqual:(@[@"netflix.com", @"spotify.com"])], @"only that site left the list");
+		Check([ArcModSafariStreamingSites() isEqual:first], @"only that site left the list");
 		Check(ArcModEngineInFront(window) == ArcModEngineChromium, @"it can be swapped again");
 		// A site the engine plays itself, such as Netflix with v0.3.0.
 		ArcModSetSafariStreamingSites(@"netflix.com spotify.com 127.0.0.1");

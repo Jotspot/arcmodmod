@@ -194,7 +194,9 @@ static BOOL SwitchedOn(NSString *key) { return [NSUserDefaults.standardUserDefau
 BOOL ArcModTidyTabsOn(void) { return SwitchedOn(ArcModTidyTabsKey); }
 BOOL ArcModTidyTitlesOn(void) { return SwitchedOn(ArcModTidyTitlesKey); }
 static BOOL DownloadsOn(void) { return SwitchedOn(ArcModTidyDownloadsKey); }
-static BOOL PreviewsOn(void) { return SwitchedOn(ArcModPreviewsKey); }
+BOOL (*ArcModPreviewsWait)(void);
+static BOOL PreviewsWait(void) { return ArcModPreviewsWait && ArcModPreviewsWait(); }
+static BOOL PreviewsOn(void) { return SwitchedOn(ArcModPreviewsKey) && !PreviewsWait(); }
 static BOOL AskOnPageOn(void) { return SwitchedOn(ArcModAskOnPageKey); }
 static BOOL InstantLinksOn(void) { return SwitchedOn(ArcModInstantLinksKey); }
 static BOOL BrowseForMeOn(void) { return SwitchedOn(ArcModBrowseForMeKey); }
@@ -1418,12 +1420,14 @@ static void MatchArcSettings(void) {
 		NSString *ours = nil;
 		for (int i = 0; i < kFeatures; i++) if ([path isEqualToString:Features()[i].arcKey]) ours = Features()[i].key;
 		BOOL on = [defaults boolForKey:path];
+		if ([ours isEqual:ArcModPreviewsKey] && PreviewsWait()) ours = nil; // off for now, and not by choice
 		if (ours && [defaults boolForKey:ours] != on) [defaults setBool:on forKey:ours];
 	}
 	dispatch_async(dispatch_get_main_queue(), ^{ MatchArcSettings(); });
 }
 @end
 
+void ArcModPreviewsWaitChanged(void) { if (gInstalled) MatchArcSettings(); }
 BOOL ArcModTidyTabsAvailable(void) { return gInstalled; }
 
 void ArcModSetTidyTabsOn(BOOL on) {

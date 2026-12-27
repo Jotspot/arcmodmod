@@ -170,6 +170,33 @@ int main(void) {
 		for (NSString *key in @[ArcModFairPlayKey, ArcModChromiumStreamingKey, ArcModSafariStreamingSitesKey]) [defaults removeObjectForKey:key];
 		puts("Safari streaming: Netflix and Spotify play in the tab unless someone chose otherwise.");
 
+		// The DRM sites that came later join a list from before them, once.
+		void (^settle)(NSArray *, NSArray *, NSArray *) = ^(NSArray *sites, NSArray *kept, NSArray *plays) {
+			[defaults removeObjectForKey:kFirstSitesAddedKey];
+			[defaults setObject:sites forKey:ArcModSafariStreamingSitesKey];
+			[defaults setObject:kept forKey:kKeptSitesKey];
+			[defaults setObject:plays forKey:kPlayedServicesKey];
+			ArcModSettleFairPlay();
+		};
+		settle(nil, nil, nil);
+		Require([ArcModSafariStreamingSites() isEqual:ArcModFirstSites()] && ![defaults objectForKey:ArcModSafariStreamingSitesKey], "a new install starts with all of them");
+		settle(@[@"netflix.com", @"spotify.com", @"example.com"], @[@"hulu.com"], @[@"disneyplus.com"]);
+		NSArray *joined = ArcModSafariStreamingSites();
+		Require([joined containsObject:@"example.com"] && [joined containsObject:@"tv.apple.com"], "a saved list has to keep its sites and get the new ones");
+		Require(![joined containsObject:@"hulu.com"] && ![joined containsObject:@"disneyplus.com"], "a site taken off by hand, or that plays in Chromium, was moved");
+		ArcModSetSafariStreamingSites(@"netflix.com");
+		ArcModSettleFairPlay();
+		Require([ArcModSafariStreamingSites() isEqual:@[@"netflix.com"]], "sites taken off later came back");
+		settle(@[@"netflix.com"], nil, nil);
+		Require(![ArcModSafariStreamingSites() containsObject:@"spotify.com"] && [ArcModKeptSites() containsObject:@"spotify.com"], "a list from before v0.2.4 without Spotify got it back");
+		settle(nil, nil, @[@"hulu.com"]);
+		Require(![ArcModSafariStreamingSites() containsObject:@"hulu.com"] && [ArcModSafariStreamingSites() containsObject:@"netflix.com"], "Hulu plays in Chromium here, and was moved");
+		settle(nil, nil, nil);
+		NSURL *hulu = [NSURL URLWithString:@"https://www.hulu.com/watch/1"], *max = [NSURL URLWithString:@"https://play.max.com/"];
+		Require(ArcModPlaysInSafari([TestTab new], hulu) && !ArcModPlaysInSafari([TestTab new], max), "the wrong DRM sites open in WebKit");
+		for (NSString *key in @[kFirstSitesAddedKey, ArcModSafariStreamingSitesKey, kKeptSitesKey, kPlayedServicesKey, ArcModFairPlayKey]) [defaults removeObjectForKey:key];
+		puts("Safari streaming: the later DRM sites join the list once, except where they already play.");
+
 		NSSet *had = [NSSet setWithArray:@[@[@".netflix.com", @"/", @"id", @1], @[@".netflix.com", @"/", @"seen", @2], @[@"spotify.com", WKWebsiteDataTypeLocalStorage]]];
 		NSSet *has = [NSSet setWithArray:@[@[@".netflix.com", @"/", @"id", @9], @[@".netflix.com", @"/", @"seen", @2], @[@"spotify.com", WKWebsiteDataTypeLocalStorage]]];
 		Require([ArcModSitesThatLost(had, has) isEqual:[NSSet setWithObject:@".netflix.com"]], "a page whose site lost nothing starts over, or a cookie that the page set again at once isn't noticed");

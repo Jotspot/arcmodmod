@@ -58,7 +58,7 @@ static void LoadView(NSViewController *self, SEL command) {
 	[root addSubview:scroll];
 
 	// As tall as the menu if it fits. The menu's own height is stronger, so past the limit it scrolls instead of shrinking.
-	NSLayoutConstraint *fit = [scroll.heightAnchor constraintEqualToAnchor:menu.heightAnchor];
+	NSLayoutConstraint *fit = [scroll.heightAnchor constraintEqualToAnchor:document.heightAnchor];
 	fit.priority = NSLayoutPriorityDefaultHigh - 1;
 	NSLayoutConstraint *limit = [root.heightAnchor constraintLessThanOrEqualToConstant:Tallest(root)];
 	[NSLayoutConstraint activateConstraints:@[

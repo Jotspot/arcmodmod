@@ -35,3 +35,6 @@ The agent's face in `agents/window/face.mjs`, `agents/page/show.mjs` and `agents
 its motion), the look of the chat (`agents/styles/sidebar.css`: its head, bubbles, field and glass) and of a task's folder, and the way `agents/providers/agy.mjs` limits what Antigravity can do, follow
 Yab (`AgentFace.swift`, `FaceLayer.swift`, `ChatColumn.swift`, `ChatComposer.swift`, `ChatMotion.swift`, `AgentFolders.swift` and `GeminiRunner.swift`). They were rewritten in JavaScript,
 CSS and Objective-C and changed. Yab is licensed under the Apache License 2.0; [a copy is here](agents/LICENSE-Apache-2.0.txt).
+
+The reader is Yab's too: `mods/local/ReaderPage.swift` (how it finds the article, how it looks and how it comes and goes) and `mods/local/ReaderThemes.swift` (its six themes)
+are Yab's files, Copyright 2026 Serafim Korablev, under the same license. Each says at its top what was changed.

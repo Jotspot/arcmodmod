@@ -65,7 +65,7 @@ run([
   join(root, "mods/local/ShortcutPolicy.m"),
   join(root, "mods/local/TidyTabs.m"),
   join(root, "mods/local/SafariStreaming.m"),
-  join(root, "mods/local/ExtensionIconFix.m"), join(root, "mods/local/CommandBarAI.m"), join(root, "mods/local/MaxPane.m"), join(root, "mods/local/MemberCard.m"), join(root, "mods/local/NamePage.m"), join(root, "mods/local/SiteMenuScroll.m"), join(root, "mods/local/InstantLinks.m"), join(root, "mods/local/InstantOpenRow.m"), join(root, "mods/local/BrowseForMe.m"), join(root, "mods/local/LiveCalendar.m"), join(root, "mods/local/CalendarColors.m"), join(root, "mods/local/AskPage.m"), join(root, "mods/local/PageText.m"), join(root, "mods/local/HoverPages.m"), join(root, "mods/local/HoverShift.m"), join(root, "mods/local/AgentTools.m"), join(root, "mods/local/WarmAgent.m"), join(root, "mods/local/BrowserImport.m"), join(root, "mods/local/CustomIcon.m"), join(root, "mods/local/Onboarding.m"), join(root, "mods/local/ReleaseSource.m"), join(root, "mods/local/AutoPicture.m"), join(root, "mods/local/ClipImage.m"), join(root, "mods/local/Agents.m"), join(root, "mods/local/AgentProcesses.m"), join(root, "mods/local/AgentSidebar.m"), join(root, "mods/local/ThemeRoom.m"), join(root, "mods/local/Boosts.m"), join(root, "mods/local/GiftArc.m"), join(root, "mods/local/Notes.m"), join(root, "mods/local/Easels.m"),
+  join(root, "mods/local/ExtensionIconFix.m"), join(root, "mods/local/CommandBarAI.m"), join(root, "mods/local/MaxPane.m"), join(root, "mods/local/MemberCard.m"), join(root, "mods/local/CardShare.m"), join(root, "mods/local/NamePage.m"), join(root, "mods/local/SiteMenuScroll.m"), join(root, "mods/local/InstantLinks.m"), join(root, "mods/local/InstantOpenRow.m"), join(root, "mods/local/BrowseForMe.m"), join(root, "mods/local/LiveCalendar.m"), join(root, "mods/local/CalendarColors.m"), join(root, "mods/local/AskPage.m"), join(root, "mods/local/PageText.m"), join(root, "mods/local/HoverPages.m"), join(root, "mods/local/HoverShift.m"), join(root, "mods/local/AgentTools.m"), join(root, "mods/local/WarmAgent.m"), join(root, "mods/local/BrowserImport.m"), join(root, "mods/local/CustomIcon.m"), join(root, "mods/local/Onboarding.m"), join(root, "mods/local/ReleaseSource.m"), join(root, "mods/local/AutoPicture.m"), join(root, "mods/local/ClipImage.m"), join(root, "mods/local/UpdateCard.m"), join(root, "mods/local/LowData.m"), join(root, "mods/local/AddressNote.m"), join(root, "mods/local/Reader.m"), join(root, "mods/local/AddressRoutes.m"), join(root, "mods/local/Agents.m"), join(root, "mods/local/AgentProcesses.m"), join(root, "mods/local/AgentSidebar.m"), join(root, "mods/local/ThemeRoom.m"), join(root, "mods/local/Boosts.m"), join(root, "mods/local/GiftArc.m"), join(root, "mods/local/Notes.m"), join(root, "mods/local/Easels.m"),
   ...swiftObject(root),
 ]);
 
@@ -112,7 +112,7 @@ if (release !== undefined && repo !== undefined) {
 }
 
 // Older builds came with an icon of ArcMod's own. Arc's is still in the app. The icon chosen in Settings → Icon is on the app's
-// folder, which signing doesn't allow, so it's taken off here and ArcMod puts it back when it opens (it looks for this file).
+// folder, which signing doesn't allow, so it's taken off here and put back once the app is signed.
 rmSync(join(app, "Icon\r"), { force: true });
 const importApp = join(app, "Contents/Helpers/ArcMod Import.app");
 const oldIcons = [app, importApp].filter((bundle) => existsSync(join(bundle, "Contents/Resources/ArcModIcon.icns")));
@@ -144,6 +144,17 @@ console.log(`==> Re-signing ArcMod.dylib and ArcMod.app (${identity === "-" ? "a
 run(["xattr", "-cr", app]);
 for (const path of [targetDylib, ...(newImport ? [importer] : []), ...(newImport || oldIcons.includes(importApp) ? [importApp] : []), app]) run(["codesign", "--force", "--sign", identity, "--timestamp=none", path]);
 run(["codesign", "--verify", "--strict", app]);
+
+// The Dock remembers the icon the app had when it was replaced, and shows that one whenever ArcMod isn't running. So the chosen one has to be on it by then.
+const chosenIcon = join(installed, "Icon\r");
+if (release === undefined && existsSync(chosenIcon)) {
+  const flag = Bun.spawnSync(["xattr", "-px", "com.apple.FinderInfo", installed]).stdout.toString().replace(/\s/g, "");
+  if (flag !== "") {
+    run(["cp", "-p", chosenIcon, join(app, "Icon\r")]);
+    Bun.spawnSync(["xattr", "-d", "com.apple.quarantine", join(app, "Icon\r")], { stderr: "ignore" });
+    run(["xattr", "-wx", "com.apple.FinderInfo", flag, app]);
+  }
+}
 
 if (release !== undefined) {
   // Nothing that names this Mac's user may leave it: the home folder, or a certificate (it has their name and email).

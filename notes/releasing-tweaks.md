@@ -37,3 +37,11 @@ source first, then use that release's DMG; the tweaks still get a version of the
   and put the new ones in. When anything differs, it downloads the DMG instead.
 - It refuses when the profile is from a newer engine than the release has, as Chromium would lose data.
 - Installs are signed ad hoc on each Mac, so macOS asks for "Arc Safe Storage" again after every update.
+- "Install updates by themselves" (`ArcModInstallUpdates`, off until the user turns it on) starts the same installer after the daily check, with
+  `ARCMOD_QUIET` (no alerts; the next check tries again) and the `.later` file, so the update goes in when ArcMod is quit and doesn't reopen it.
+  Only for shared copies: one built on this Mac would lose its own changes.
+- When an update waits for ArcMod to be quit, `ArcModShowUpdateReady` (`UpdateCard.m`) tells Arc's `SoftwareUpdateManager` what Sparkle would:
+  `didFindValidUpdate`, `didDownloadUpdate`, `willInstallUpdateOnQuit` with a block. Arc then shows its own "An update is ready!" banner in the sidebar, and
+  its click runs our block, which quits ArcMod, lets the installer finish and opens it again. Nothing of Sparkle's downloads or installs.
+- After an update, `UpdateCard.m` sets `softwareUpdaterWillRelaunchApp` for one launch. Arc then shows its own "Update Complete!" card once its
+  setup is over, if that takes 10 seconds or less (0x102e08220). "See What's New" opens our releases (`tools/update-card-patch.ts`).

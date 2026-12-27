@@ -683,7 +683,7 @@ static void Answer(id<ArcModPageTools> tools, ArcModBrowseTab *tab, NSString *pa
 	NSString *request = paused[@"requestId"];
 	id address = [paused[@"request"] isKindOfClass:NSDictionary.class] ? paused[@"request"][@"url"] : nil;
 	NSURL *url = [address isKindOfClass:NSString.class] ? [NSURL URLWithString:address] : nil;
-	if ([url.host isEqual:@"notes.arcmod.invalid"]) return; // answered in Notes.m
+	if (url && ![url.host isEqual:@"search.arc.net"]) return; // answered in Notes.m or LowData.m
 	ArcModBrowse *browse = IsSite(url) ? tab.searches[SearchIn(url) ?: @""] : nil;
 	if (browse && IsPage(url) && [paused[@"resourceType"] isEqual:@"Document"]) {
 		if (browse == tab.currentSearch) [browse expectCoverForPage:PageView(tab.contents)];

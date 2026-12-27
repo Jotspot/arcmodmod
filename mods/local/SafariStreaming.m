@@ -27,6 +27,7 @@ static NSString *const kClearingKey = @"ArcModSafariStreamingClearing"; // brows
 static NSString *const kNoCopyKey = @"ArcModSafariStreamingNoCopyBefore"; // by profile: cookies from before then stay in Chromium
 static NSString *const kKeptSitesKey = @"ArcModChromiumStreamingSites"; // taken off the list by hand
 static NSString *const kChosenSitesKey = @"ArcModWebKitChosenSites"; // put in WebKit by hand, so FairPlay in the tab doesn't take them back
+static NSString *const kFirstSitesAddedKey = @"ArcModDRMSitesAdded"; // the list has had the DRM sites that came after the first two
 static const void *kOverlayKey = &kOverlayKey;
 static const void *kPendingKey = &kPendingKey;
 static NSString *const kPlayedServicesKey = @"ArcModChromiumPlaysServices"; // their protected media has played in Chromium
@@ -55,9 +56,15 @@ static BOOL ArcModHostIs(NSString *host, NSArray<NSString *> *sites) {
 	return NO;
 }
 
-// The sites that refuse Arc Engine's Widevine. Sites that play in Chromium (Max, Prime Video) stay there. People can
-// add more in Settings, or from the prompt when a site's protected media doesn't play.
-static NSArray<NSString *> *ArcModFirstSites(void) { return @[@"netflix.com", @"spotify.com"]; }
+// The sites that refuse Arc Engine's Widevine, and that the engine can play with FairPlay in the tab itself.
+static NSArray<NSString *> *ArcModTabSites(void) { return @[@"netflix.com", @"spotify.com"]; }
+
+// The DRM sites that start on the list: those two, and services that play in Safari with FairPlay. Sites that play in
+// Chromium (Max, Prime Video) stay there. People can add more in Settings, or from the prompt when a site's protected
+// media doesn't play.
+static NSArray<NSString *> *ArcModFirstSites(void) {
+	return [ArcModTabSites() arrayByAddingObjectsFromArray:@[@"disneyplus.com", @"hulu.com", @"peacocktv.com", @"paramountplus.com", @"tv.apple.com", @"music.apple.com"]];
+}
 
 NSArray<NSString *> *ArcModSafariStreamingSites(void) {
 	NSArray *saved = [NSUserDefaults.standardUserDefaults arrayForKey:ArcModSafariStreamingSitesKey];
@@ -78,12 +85,12 @@ NSString *ArcModStreamingSiteFrom(NSString *text) {
 }
 
 // The sites someone took off the list, which don't come back without asking. Versions before v0.2.4 didn't keep them, but
-// a saved list without one of the first sites says the same.
+// a saved list without one of the first two sites says the same.
 static NSArray<NSString *> *ArcModKeptSites(void) {
 	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
 	NSArray *kept = [defaults stringArrayForKey:kKeptSitesKey];
 	if (kept || ![defaults arrayForKey:ArcModSafariStreamingSitesKey]) return kept ?: @[];
-	NSMutableArray *missing = [ArcModFirstSites() mutableCopy];
+	NSMutableArray *missing = [ArcModTabSites() mutableCopy];
 	[missing removeObjectsInArray:ArcModSafariStreamingSites()];
 	return missing;
 }
@@ -193,8 +200,30 @@ BOOL ArcModFairPlayAvailable(void) {
 
 BOOL ArcModFairPlayOn(void) { return [NSUserDefaults.standardUserDefaults boolForKey:ArcModFairPlayKey]; }
 
+// Until v1.1.2 the list started with two sites. The others join a saved list once, except those taken off it by hand and
+// those whose protected media has played in Chromium here, which stay there.
+static void ArcModAddFirstSites(void) {
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	if ([defaults boolForKey:kFirstSitesAddedKey]) return;
+	NSArray *saved = [defaults arrayForKey:ArcModSafariStreamingSitesKey], *plays = [defaults stringArrayForKey:kPlayedServicesKey] ?: @[];
+	NSMutableOrderedSet *kept = [NSMutableOrderedSet orderedSetWithArray:ArcModKeptSites()];
+	NSMutableOrderedSet *sites = [NSMutableOrderedSet orderedSetWithArray:saved ? ArcModSafariStreamingSites() : ArcModTabSites()];
+	BOOL stays = NO;
+	for (NSString *site in ArcModFirstSites()) {
+		if ([kept containsObject:site] || [sites containsObject:site]) continue;
+		if ([plays containsObject:site]) [kept addObject:site], stays = YES;
+		else [sites addObject:site];
+	}
+	if (saved || stays) {
+		[defaults setObject:kept.array forKey:kKeptSitesKey];
+		[defaults setObject:sites.array forKey:ArcModSafariStreamingSitesKey];
+	}
+	[defaults setBool:YES forKey:kFirstSitesAddedKey];
+}
+
 // On unless someone turned it off. It's a setting of its own: neither the switch for WebKit nor its list of sites changes it.
 void ArcModSettleFairPlay(void) {
+	ArcModAddFirstSites();
 	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
 	if (![defaults objectForKey:ArcModFairPlayKey]) [defaults setBool:YES forKey:ArcModFairPlayKey];
 }
@@ -210,7 +239,7 @@ static BOOL ArcModChosenForWebKit(NSURL *url) {
 	return ArcModIsStreamingURL(url) && ArcModHostIs(url.host, [NSUserDefaults.standardUserDefaults stringArrayForKey:kChosenSitesKey] ?: @[]);
 }
 
-// WebKit was picked for Netflix and Spotify, which counts even with the switch for other sites off. A site that was put back in Chromium
+// WebKit was picked for DRM sites, which counts even with the switch for other sites off. A site that was put back in Chromium
 // by hand stays there.
 static BOOL ArcModProtectedInWebKit(NSURL *url) {
 	return !ArcModFairPlayOn() && [url.scheme isEqualToString:@"https"] && ArcModHostIs(url.host, ArcModFirstSites()) && !ArcModHostIs(url.host, ArcModKeptSites());

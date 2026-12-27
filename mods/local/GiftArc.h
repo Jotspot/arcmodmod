@@ -2,6 +2,6 @@
 
 // Where "share" and "gift" buttons lead: Arc Mod Mod's page.
 extern NSString *const ArcModShareAddress;
-/// The Mac's share menu for it, at `rect` in `view`.
-void ArcModShareArcModMod(NSView *view, NSRect rect);
-// Arc's "Gift Arc" buttons open its own sheet, with the same address: tools/documents-bridge.ts and ArcModGiftCode in LocalLibrary.swift.
+/// Arc's own "Share Arc with a friend" sheet, over a browser window. Without one, the Mac's share menu at `view`.
+// The sheet's link and words are changed in tools/documents-bridge.ts and ArcModGiftCode (LocalLibrary.swift).
+void ArcModShareArcModMod(NSView *view);
