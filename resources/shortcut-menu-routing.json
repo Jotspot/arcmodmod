@@ -16,10 +16,10 @@
   "nativeAppearance": ["setAutomaticAppearance:", "setDarkAppearance:", "setLightAppearance:"],
   "nativeDiagnostics": ["cancelTrace:", "recordTrace:"],
   "serviceOrIntegration": [
-    "checkForUpdates:", "contactTheTeam:", "editBoost:", "exportArcNotes:",
-    "newBoost:", "newLegacyBoost:", "onSelectResource_releaseNotes:",
-    "openBoostGallery:", "sendCurrentTabToDia:", "signOut:", "viewBoosts:",
-    "viewEaselsAndNotes:", "visitHelpCenter:"
+    "checkForUpdates:", "contactTheTeam:", "exportArcNotes:",
+    "newLegacyBoost:", "onSelectResource_releaseNotes:",
+    "openBoostGallery:", "sendCurrentTabToDia:", "signOut:",
+    "visitHelpCenter:"
   ],
   "dynamicLocalSelectors": ["focusSpace:"]
 }

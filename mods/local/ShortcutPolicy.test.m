@@ -23,7 +23,7 @@ int main(void) {
 		// or the separate Copy URL action. It must reach native responder dispatch.
 		item.action = NSSelectorFromString(@"copyAction:");
 		assert(ArcModCanValidateLocalMenuItem(item));
-		item.testBinding = @"newNote";
+		item.testBinding = @"peekEmail";
 		assert(!ArcModCanValidateLocalMenuItem(item));
 		item.testBinding = nil;
 		item.action = NSSelectorFromString(@"performWithSender:");
@@ -48,7 +48,7 @@ int main(void) {
 			item.action = NSSelectorFromString(@"performWithSender:");
 		}
 		item.testBinding = nil;
-		for (NSString *action in @[@"newNote:", @"newNoteInSplitView:", @"newEasel:", @"joinLiveMeeting:", @"peekEmail:", @"signIn:", @"unknownAction:"]) {
+		for (NSString *action in @[@"joinLiveMeeting:", @"peekEmail:", @"signIn:", @"unknownAction:"]) {
 			item.action = NSSelectorFromString(action);
 			assert(!ArcModCanValidateLocalMenuItem(item));
 		}

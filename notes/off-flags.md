@@ -57,7 +57,7 @@ Arc took its feature flags from a service. ArcMod doesn't contact it, so each fl
 - `missing-encryption-keys-entrypoint-enabled`: getter 0x1013d7720, called from 0x102df4928
 - `password-change-button-enabled`: getter 0x1013d7558, called from 0x102df4928
 - `recovery-mnemonic-after-sign-in-enabled`: getter 0x1013ef70c, called from 0x1017aa250, 0x1017ca324
-- `boosts-v2-enabled`: getter 0x1013d6538, called from 0x10015f794, 0x100165ac4, 0x100166128, 0x10022b104, 0x100318afc, 0x100323ba4, 0x1003b380c, 0x102df4928. Also 0x10031312c
+- `boosts-v2-enabled`: **on in ArcMod** (`notes/boosts.md`). getter 0x1013d6538, called from 0x10015f794, 0x100165ac4, 0x100166128, 0x10022b104, 0x100318afc, 0x100323ba4, 0x1003b380c, 0x102df4928. Also 0x10031312c
 - `boosts-v2-monaco-enabled`: getter 0x1013d6668, called from 0x1004133f0. 0x1004133f0; partly read
 - `boosts-in-arc-home-enabled`: getter 0x1013d65d0, called from 0x1001b1044
 - `disable-new-note-entry-points`: getter 0x1013d9de4, called from 0x1001b1044, 0x1001e7318, 0x1001ef66c, 0x1001eff6c, 0x100319404, 0x1003471b8, 0x1003b2dac, 0x1003b8ac0, 0x1003c03c0, 0x1003c1ea4, 0x1028f903c, 0x10295ecfc, 0x10295fcdc, 0x10297c050, 0x102980d98, 0x10298a20c, 0x102e03198. Also 0x1018abbb4

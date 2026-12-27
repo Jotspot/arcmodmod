@@ -205,13 +205,15 @@ static const NSUInteger kLongestLine = 32 * 1024 * 1024, kErrorsKept = 4000;
 
 #pragma mark - The CLIs
 
-- (NSString *)tool:(id)name { return [@[ArcModAgentClaude, ArcModAgentAntigravity] containsObject:name ?: @""] ? ArcModFindTool(name) : nil; }
+- (NSString *)tool:(id)name { return [@[ArcModAgentClaude, ArcModAgentCodex, ArcModAgentAntigravity] containsObject:name ?: @""] ? ArcModFindTool(name) : nil; }
 
 - (void)spawn:(NSDictionary *)data reply:(void (^)(id, NSString *))reply {
 	NSString *command = data[@"command"], *folder = [self path:data[@"cwd"]];
 	NSArray *arguments = data[@"args"];
 	NSDictionary *environment = data[@"env"];
-	if (![command isEqual:[self tool:ArcModAgentClaude]] && ![command isEqual:[self tool:ArcModAgentAntigravity]]) return reply(nil, @"Only Claude Code and Antigravity can be started.");
+	BOOL known = NO;
+	for (NSString *agent in @[ArcModAgentClaude, ArcModAgentCodex, ArcModAgentAntigravity]) known |= [command isEqual:[self tool:agent]];
+	if (!known) return reply(nil, @"Only Claude Code, Codex and Antigravity can be started.");
 	if (!folder || ![arguments isKindOfClass:NSArray.class] || ![environment isKindOfClass:NSDictionary.class]) return reply(nil, @"It couldn't be started.");
 	NSTask *task = [NSTask new];
 	NSPipe *input = [NSPipe pipe], *output = [NSPipe pipe], *errors = [NSPipe pipe];

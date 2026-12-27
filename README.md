@@ -48,7 +48,7 @@ Press Command-J and ask Claude about the page you’re on. Type @ to bring in an
 
 Turn on the little pointer and ask for something to be *done*. It opens tabs of its own, in a folder among your Today tabs, and gets to work: clicking, typing, comparing kettles. You can watch, take over with Command-period, and hand it back when you’ve had enough.
 
-It only works in its own tabs and the page you gave it, and it never reads or types passwords or card numbers. If you’d rather be asked before it submits or buys anything, there’s a setting for that. It’s a beta and still being worked on, off until you turn on Agents in Settings → Max, and needs Claude Code or Antigravity.
+It only works in its own tabs and the page you gave it, and it never reads or types passwords or card numbers. If you’d rather be asked before it submits or buys anything, there’s a setting for that. It’s a beta and still being worked on, off until you turn on Agents in Settings → Max, and needs Claude Code, Codex or Antigravity. Claude Code and Antigravity have had the most testing.
 
 ## Peek first
 
@@ -67,6 +67,16 @@ Neither one opens a tab, which is good news if you’re the sort of person who h
 It’s in Settings, where it always was. Everything that asks an agent starts switched off. You choose which agent goes first, and if it can’t answer, the next one gets a go.
 
 <p align="center"><img src="art/shots/max.webp" width="620" alt="The Max settings page from top to bottom: Tidy Tabs, Instant Links, Ask on Page, 5-Second Previews, Tidy Tab Titles, Tidy Downloads, ChatGPT, Claude and Gemini in the Command Bar, Browse for Me, Agents, and the order of the agents."></p>
+
+## Notes, Easels and Boosts
+
+<img src="art/shots/library.webp" width="100%" alt="Arc’s Library, with a note called “Weekend plans” and three Easels in the list, and the note open beside it. It says “Farmers market, then the park”.">
+
+They’re back, in Arc’s own editors. They used to live on Arc’s servers, under your account. Now they’re files on your Mac, and there’s no account.
+
+Make a note or an Easel from the + menu, and find them again in the Library. Right-click a picture on a page and choose Capture Image to put it in an Easel. Boosts are in the + menu too.
+
+A few things didn’t make it. The share buttons in notes and Easels don’t do anything yet, there’s no Boost Gallery, and Easels or Boosts you made with Arc stay on its servers. Deleting a note deletes it for good.
 
 ## You still get a card
 
@@ -93,6 +103,12 @@ Extension icons were being drawn a bit too small, so we fixed that. The site set
 **Why does my Mac ask about “Arc Safe Storage”?** That’s the Keychain item that unlocks your cookies and saved logins. Choose Always Allow. You’ll be asked again after every update, because we don’t have a paid Apple certificate.
 
 **How do I update it?** ArcMod and Arc Mod Mod are both checked once a day. When we have a new version, Settings and the ArcMod menu offer it. When ArcMod has one, you’ll see that too, but it reaches you through us after we’ve tried our changes on it. That includes security fixes, so there can be a delay. If you go to update ArcMod by yourself first, we’ll warn you: it takes our changes out, and things may break until our version is ready.
+
+**How do I get rid of it?** Quit ArcMod and run this. It lists what it found and asks first, then moves the app and everything it kept to the Trash. Arc isn’t touched.
+
+```bash
+curl -fsSL https://github.com/Jotspot/arcmodmod/releases/latest/download/uninstall.sh | bash
+```
 
 **Who sees my pages?** We don’t run a server. With an AI feature on, the page or tabs it works on go to the agent you picked, through your own account.
 

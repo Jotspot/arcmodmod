@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { shortcutBridge, shortcutBridgeOffset } from "./shortcut-bridge";
 import { localCloseBridge, localCloseBridgeOffset } from "./local-close-bridge";
 import { finalApp, stagedApp } from "./build-paths";
+import { boostsPatches } from "./boosts-bridge";
+import { documentsPatches } from "./documents-bridge";
 import { calendarColorBridge, calendarColorBridgeAddress, calendarColorSites } from "./calendar-color-bridge";
 import { savedIconsBridge, savedIconsBridgeAddress, savedIconsOriginal, savedIconsReplacement, savedIconsSite } from "./saved-icons-bridge";
 import { littleArcBridge, littleArcBridgeAddress, littleArcOriginal, littleArcSiteReplacement } from "./little-arc-bridge";
@@ -205,6 +207,12 @@ const askSiteHint = Buffer.from("62888dd222acaef282acccf2df0202ebe3a88cd2a32dadf
 const developerMenuLevel = Buffer.from("f60314aaf80302aaf30301aaf40300aa", "hex");
 const fullDeveloperMenu = Buffer.from(developerMenuLevel);
 fullDeveloperMenu.set(Buffer.from("38008052", "hex"), 4); // mov w24, #1 (was mov x24, x2)
+// MovableWindow (0x100992b98): a click or scroll on it brings Arc in front if its content can be the main window. The little
+// window of a video can, though it takes no keys, so using it from another app counted as coming back to its page. This
+// asks whether it takes keys (the content's fifth function) instead of the sixth; meetings say yes, and so does the Boost editor except while it picks things on the page.
+const pictureActivates = Buffer.from("f60300aab71640f9e00314aa", "hex");
+const pictureStays = Buffer.from(pictureActivates);
+pictureStays.set(Buffer.from("b71240f9", "hex"), 4); // ldr x23, [x21, #0x20] (was #0x28)
 // Sentry: ArcMod blocks Sentry's host locally, but SentrySDK.startWithConfigureOptions: still
 // spawns two SentryCrash handler threads, swizzles NSData/NSFileManager for file I/O tracing,
 // writes io.sentry caches, and attaches SentryCrashScopeObserver (which JSON-encodes the full
@@ -374,10 +382,13 @@ const patches: readonly Patch[] = [
   { address: 0x1004156a4n, original: browseSearch, replacement: localBrowseSearch },
   { address: browseCoverSite, original: browseCover, replacement: localBrowseCover, earlier: [earlierBrowseCover] },
   { address: browseCoverBridgeAddress, original: Buffer.alloc(browseCoverBridge.length), replacement: browseCoverBridge },
+  { address: 0x100992bd4n, original: pictureActivates, replacement: pictureStays },
   { address: 0x1001b75f8n, original: developerMenuLevel, replacement: fullDeveloperMenu },
   { address: 0x101eee7dcn, original: appIconAvailability, replacement: localAppIconAvailability },
   { address: 0x100f81a90n, original: sentryStart, replacement: disabledSentryStart },
   { address: 0x100fcc068n, original: analyticsLiveInit, replacement: noopAnalyticsLiveInit },
+  ...boostsPatches,
+  ...documentsPatches,
 ];
 
 export const patchLocalMode = (source: Buffer): Buffer => {

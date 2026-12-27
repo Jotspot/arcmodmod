@@ -6,8 +6,9 @@ const SETTINGS = [
     { name: "look", words: "The chat is", usual: "auto", options: [["auto", "Light or dark, as the Mac is"], ["light", "Always light"], ["dark", "Always dark"]] },
   ]],
   ["Who answers", [
-    { name: "provider", words: "New messages go to", usual: "claude", options: [["claude", "Claude"], ["agy", "Gemini (Antigravity)"]] },
+    { name: "provider", words: "New messages go to", usual: "claude", options: [["claude", "Claude"], ["codex", "Codex"], ["agy", "Gemini (Antigravity)"]] },
     { name: "effort", words: "How hard Claude thinks", usual: "default", options: [["default", "Default"], ["low", "Low: fastest"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra high"], ["max", "Max"]] },
+    { name: "codex.effort", words: "How hard Codex thinks", usual: "low", options: [["low", "Low: fastest"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra high"]] },
     { name: "usage", words: "Show how much of your Claude limit is used" },
   ]],
   ["Chats and tasks", [
@@ -15,7 +16,7 @@ const SETTINGS = [
     { name: "tasks.auto", words: "Chats start a task by themselves when you ask for something to be done" },
     { name: "page-along", words: "The page in front goes along with each message" },
     { name: "tab-picker", words: "Typing @ in a message lists your tabs, to add some" },
-    { name: "names", words: "Haiku names chats (your first message and the page’s title go to Claude)" },
+    { name: "names", words: "A small model names chats (your first message and the page’s title go to Claude, or to Codex if you chose it)" },
     { name: "steps.open", words: "Steps in the chat begin opened", usual: false },
     { name: "done", words: "When a task is done, offer to close its tabs and the chat (⌘↩)" },
     { name: "notify", words: "Tell me when a task is done or needs me while ArcMod isn’t in front" },

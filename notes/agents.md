@@ -1,8 +1,8 @@
 # Agents
 
-⌘J asks Claude about the page in front, ⌘J again opens the chat beside the page, and a task has it work in tabs of its own. It comes
-from Zen Agents, a mod for Zen by the same author. Off until it's turned on in Settings → Max. Needs macOS 14.5 and Claude Code or
-Antigravity (`agy`) on the Mac.
+⌘J asks Claude, Codex or Gemini about the page in front, ⌘J again opens the chat beside the page, and a task has it work in tabs of its own. It comes
+from Zen Agents, a mod for Zen by the same author. Off until it's turned on in Settings → Max. Needs macOS 14.5 and Claude Code, Codex
+or Antigravity (`agy`) on the Mac.
 
 ## Where things are
 
@@ -30,6 +30,10 @@ Antigravity (`agy`) on the Mac.
 - **Scroll bars:** when macOS always shows them, the page draws slim ones (`.za-bars` in `app.css`); a probe in `ui.mjs` sees the setting.
 - **The box's slide** is a Core Animation spring on the panel's content, begun once the web view has drawn (`rise`). One made in the page
   stuttered: it began while the panel was still being sized and shown.
+- **Codex** runs as `codex app-server` (`providers/codex.mjs`), one for each chat. Its own tools, helpers and the user's MCP servers are off for that
+  chat, it can't write files or use the web, and it only gets ArcMod's tools, which it's given over the same pipe. `code_mode_host` must stay on, or
+  no tool works. Its chats are among the user's Codex sessions until the chat is deleted here, which deletes them there too. Short jobs, such as a
+  chat's name, are left out of them. `bun agents/tests/prove-codex.mjs` checks all that with the real CLI, and uses a little of the plan.
 - **The box** (⌘J) is always a child window, at the foot of the page. The one web view moves between the two.
 - **Keys in the chat:** it isn't a window of its own, so Agents.m sends ⌘C, ⌘V, ⌘X, ⌘A and ⌘Z to it before Arc's menu gets them.
 - **Folders:** Arc makes real ones only among pinned tabs, and ignores its own `createTabGroup` requests. A task's folder is a view of
@@ -90,3 +94,11 @@ Antigravity (`agy`) on the Mac.
 relay and page scripts, never on screen, with headless Chrome in the engine's place and a made-up Claude Code. What they can't show is how
 the engine itself treats `Target.createTarget` from a page's session, and Arc's own window: the test has one built the same way, as far as
 the two modules look into it.
+
+## The crash of 2026-12-26
+
+ArcMod quit at 13:47 while a view was freed during a message from the chat. It was Arc's folder icon (`FolderIcon.FolderIconView`, its fields are let go at
+0x10164925c), and its `strokeColor` was already gone. `AgentSidebar.m` set the colors with `object_setIvarWithStrongDefault`, which doesn't hold on to the
+object in Arc's Swift classes, though the icon lets go of it. Counted on Arc's real class: one hold lost each time. v1.1.0 and v1.1.1 have this.
+`ArcModSetField` (`mods/local/ArcField.h`) holds it. Use that for any field of Arc's. The stand-in class in `Agents.test.m` couldn't show it, so the check is in
+`Easels.test.m`, which runs Arc's own.

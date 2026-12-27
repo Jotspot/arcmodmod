@@ -7,7 +7,7 @@ export const branch = (from: bigint, to: bigint, link = false): number => {
   if (delta % 4n || delta < -(1n << 27n) || delta >= (1n << 27n)) throw new Error("bridge branch out of range");
   return ((link ? 0x94000000 : 0x14000000) | Number((delta / 4n) & 0x3ffffffn)) >>> 0;
 };
-const adrp = (from: bigint, to: bigint, reg: number): number => {
+export const adrp = (from: bigint, to: bigint, reg: number): number => {
   const delta = (to >> 12n) - (from >> 12n);
   if (delta < -(1n << 20n) || delta >= (1n << 20n)) throw new Error("bridge page out of range");
   const immediate = Number(delta & 0x1fffffn);

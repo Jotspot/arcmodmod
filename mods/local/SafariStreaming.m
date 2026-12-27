@@ -193,13 +193,10 @@ BOOL ArcModFairPlayAvailable(void) {
 
 BOOL ArcModFairPlayOn(void) { return [NSUserDefaults.standardUserDefaults boolForKey:ArcModFairPlayKey]; }
 
-// On, except for someone who had switched off Safari's engine before, or taken one of these sites off its list: they chose
-// Chromium as it was. Decided once, at the first launch that knows the setting, so later changes to those two don't move it.
+// On unless someone turned it off. It's a setting of its own: neither the switch for WebKit nor its list of sites changes it.
 void ArcModSettleFairPlay(void) {
 	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-	if ([defaults objectForKey:ArcModFairPlayKey]) return;
-	[defaults setBool:![defaults boolForKey:ArcModChromiumStreamingKey] &&
-		[[NSSet setWithArray:ArcModFirstSites()] isSubsetOfSet:[NSSet setWithArray:ArcModSafariStreamingSites()]] forKey:ArcModFairPlayKey];
+	if (![defaults objectForKey:ArcModFairPlayKey]) [defaults setBool:YES forKey:ArcModFairPlayKey];
 }
 
 // Whether FairPlay failed on this site in this tab: the whole site, so help.netflix.com counts too.
@@ -213,7 +210,15 @@ static BOOL ArcModChosenForWebKit(NSURL *url) {
 	return ArcModIsStreamingURL(url) && ArcModHostIs(url.host, [NSUserDefaults.standardUserDefaults stringArrayForKey:kChosenSitesKey] ?: @[]);
 }
 
+// WebKit was picked for Netflix and Spotify, which counts even with the switch for other sites off. A site that was put back in Chromium
+// by hand stays there.
+static BOOL ArcModProtectedInWebKit(NSURL *url) {
+	return !ArcModFairPlayOn() && [url.scheme isEqualToString:@"https"] && ArcModHostIs(url.host, ArcModFirstSites()) && !ArcModHostIs(url.host, ArcModKeptSites());
+}
+
 static BOOL ArcModPlaysInSafari(id contents, NSURL *url) {
+	if (ArcModProtectedInWebKit(url)) return YES;
+	if ([NSUserDefaults.standardUserDefaults boolForKey:ArcModChromiumStreamingKey]) return NO; // the switch is off
 	id context = ArcModContextOf(contents);
 	if (ArcModIsIncognito(context) && ([url.scheme isEqualToString:@"https"] || ArcModIsTestBuild()) &&
 		ArcModHostIs(url.host, ArcModIncognitoSessionOf(contents, context).sites.array)) return YES; // it was moved in this session
@@ -1073,7 +1078,7 @@ static NSMutableSet<NSString *> *ArcModOfferedSites(void) {
 static void ArcModShowPending(id contents) {
 	if (!objc_getAssociatedObject(contents, kPendingKey)) return;
 	NSURL *now = ArcModSend(contents, @"url");
-	if (ArcModSafariStreamingOn() && [now isKindOfClass:NSURL.class] && ArcModPlaysInSafari(contents, now)) ArcModShowStreaming(contents, now);
+	if (ArcModSafariStreamingAvailable() && [now isKindOfClass:NSURL.class] && ArcModPlaysInSafari(contents, now)) ArcModShowStreaming(contents, now);
 	else objc_setAssociatedObject(contents, kPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
@@ -1202,15 +1207,18 @@ static void ArcModKeepTending(void) {
 static void ArcModUpdateStreaming(id contents, NSURL *url) {
 	if (!url || [url.absoluteString isEqualToString:@"about:blank"]) return;
 	if (!ArcModFairPlayFailed(contents, url)) objc_setAssociatedObject(contents, kFairPlayFailedKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
-	if (ArcModSafariStreamingOn() && ArcModPlaysInSafari(contents, url)) ArcModShowStreaming(contents, url);
+	if (ArcModSafariStreamingAvailable() && ArcModPlaysInSafari(contents, url)) ArcModShowStreaming(contents, url);
 	else ArcModHideStreaming(contents);
 }
 
 void ArcModSetSafariStreamingOn(BOOL on) {
 	[NSUserDefaults.standardUserDefaults setBool:!on forKey:ArcModChromiumStreamingKey];
 	if (!on)
-		for (ArcModStreamView *overlay in ArcModStreamViews().allObjects)
-			if (overlay.contents) ArcModHideStreaming(overlay.contents);
+		for (ArcModStreamView *overlay in ArcModStreamViews().allObjects) {
+			id contents = overlay.contents;
+			NSURL *url = contents ? ArcModSend(contents, @"url") : nil;
+			if (contents && !([url isKindOfClass:NSURL.class] && ArcModPlaysInSafari(contents, url))) ArcModHideStreaming(contents);
+		}
 	// Tabs that were waiting to be shown drop out in ArcModShowPending.
 }
 

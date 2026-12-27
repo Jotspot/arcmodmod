@@ -251,7 +251,8 @@ static NSCollectionView *gTray;
 	icon.wantsLayer = YES, icon.layer.backgroundColor = NSColor.systemBlueColor.CGColor;
 	NSTextField *title = [NSTextField labelWithString:@"A tab"];
 	for (ArcWebContents *page in gBySession.allValues) if ([page.devTools.target isEqual:item.item]) title.stringValue = page.title ?: @"";
-	title.frame = NSMakeRect(36, 9, 180, 18), title.wantsLayer = YES, title.textColor = [NSColor colorWithWhite:0.12 alpha:1];
+	// The first tab plays sound: Arc puts a speaker beside its icon, and its name after that.
+	title.frame = NSMakeRect(item == rows.firstObject ? 62 : 36, 9, 150, 18), title.wantsLayer = YES, title.textColor = [NSColor colorWithWhite:0.12 alpha:1];
 	[cell addSubview:icon], [cell addSubview:title];
 	return cell;
 }
@@ -521,7 +522,7 @@ static void Run(NSDictionary *asked) {
 			return nil;
 		};
 		__block NSInteger at = -1;
-		double tall = 0;
+		double tall = 0, name = 1000;
 		[list.hiddenRowIndexes enumerateIndexesUsingBlock:^(NSUInteger row, __unused BOOL *stop) { [hidden addObject:gSidebar->rows[row].item]; }];
 		for (NSInteger row = 0; row < list.numberOfRows; row++) {
 			NSView *cell = [list viewAtColumn:0 row:row makeIfNecessary:NO];
@@ -529,12 +530,15 @@ static void Run(NSDictionary *asked) {
 			BOOL has = NO;
 			for (NSView *each in [list rowViewAtRow:row makeIfNecessary:NO].subviews) if ([each.className isEqual:@"ArcModAgentFolder"]) {
 				at = row, tall = NSHeight([list rectOfRow:row]), has = YES;
-				for (NSView *line in [each.subviews sortedArrayUsingComparator:^(NSView *a, NSView *b) { return [@(NSMinY(a.frame)) compare:@(NSMinY(b.frame))]; }]) [folder addObject:line.accessibilityLabel ?: @""];
+				for (NSView *line in [each.subviews sortedArrayUsingComparator:^(NSView *a, NSView *b) { return [@(NSMinY(a.frame)) compare:@(NSMinY(b.frame))]; }]) {
+					[folder addObject:line.accessibilityLabel ?: @""];
+					if ([line isKindOfClass:NSClassFromString(@"ArcModAgentRow")]) name = MIN(name, NSMinX([[line valueForKey:@"_title"] frame]));
+				}
 			}
 			if (cell && has != cell.hidden) [bare addObject:@(row)]; // a tab that shows under the folder, or is lost without one
 		}
 		for (NSCollectionViewItem *tile in gTray.visibleItems) if (pose(tile.view)) [tiles addObject:gFavorites[(NSUInteger)[gTray indexPathForItem:tile].item]];
-		return answer(@{@"folder": folder, @"hidden": hidden, @"faces": faces, @"front": gFront ?: @"", @"rows": @(list.numberOfRows), @"at": @(at), @"tall": @(tall), @"tiles": tiles, @"bare": bare, @"closed": gClosed});
+		return answer(@{@"folder": folder, @"hidden": hidden, @"faces": faces, @"front": gFront ?: @"", @"rows": @(list.numberOfRows), @"at": @(at), @"tall": @(tall), @"name": @(name), @"tiles": tiles, @"bare": bare, @"closed": gClosed});
 	}
 	if ([name isEqual:@"favorite"]) { // a task in a favorite, as ArcMod tells it; none takes it away
 		extern void ArcModShowAgentTasks(NSArray *, NSWindow *, void (^)(NSString *, NSString *, NSNumber *));

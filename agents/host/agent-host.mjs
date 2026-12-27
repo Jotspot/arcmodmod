@@ -8,7 +8,7 @@
 //                             or "failed", and how its answer begins
 //
 // A process holds one conversation. There are three lanes, each with at most
-// one process and one turn at a time: Claude's chats, Claude's tasks, and
+// one process and one turn at a time: chats, tasks (Claude's and Codex's), and
 // Gemini, whose home can serve only one. So a chat can go on while a task
 // works. Two processes at most are there at once, for the memory's sake.
 //
@@ -24,6 +24,7 @@ import { definitions, runTool, toolNames } from "./tools.mjs";
 import { limitWords, mostUsed } from "./usage.mjs";
 import { ClaudeAdapter, mcpConfig } from "../providers/claude.mjs";
 import { AgyAdapter, LOCKDOWN_PROVEN, agyCopies, agyEnvironment, agyFiles, agyModels, agyTraces, isCopyOf } from "../providers/agy.mjs";
+import { CodexAdapter, codexForgetArgs } from "../providers/codex.mjs";
 
 const INSTRUCTIONS = `You are the chat beside the page in the user's web browser, Arc.
 Answer directly and briefly, in the language the user writes in. Use Markdown only where it helps.
@@ -58,6 +59,7 @@ const DOING = {
 // What a chat can run on. `name` is what the interface calls it.
 const PROVIDERS = {
   claude: { name: "Claude", command: "claude", missing: "Claude Code wasn't found on this Mac.", model: "model", usual: "sonnet", models: [{ id: "sonnet", name: "Sonnet" }, { id: "haiku", name: "Haiku" }, { id: "opus", name: "Opus" }] },
+  codex: { name: "Codex", command: "codex", missing: "Codex wasn't found on this Mac.", model: "codex.model", usual: "gpt-6.1-terra", models: [{ id: "gpt-6.1-terra", name: "GPT-6.1 Terra" }, { id: "gpt-6-luna", name: "GPT-6 Luna" }, { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" }], readsAlong: true },
   agy: { name: "Gemini", command: "agy", missing: "Antigravity wasn't found on this Mac.", model: "agy.model", usual: "gemini-helium-low", models: [{ id: "gemini-helium-low", name: "Gemini Helium Low" }], readsAlong: true },
 };
 
@@ -117,6 +119,8 @@ export class AgentHost {
   #tools = null;
   /** What `agy models` said, once it was asked. */
   #geminis = null;
+  /** The same of Codex, which says it whenever it starts. */
+  #codexes = null;
   /** Chat id → the tabs its task works in. */
   #desks = new Map();
   /** Chats whose last task ended as it thinks it should. */
@@ -396,6 +400,11 @@ export class AgentHost {
       await call("claude.forget", { session });
       return;
     }
+    if (provider === "codex") {
+      const args = codexForgetArgs(session);
+      if (args) await this.#runOnce("codex", args);
+      return;
+    }
     if (!this.#lanes.agy.agent) await this.#removeTraces();
     for (const folder of agyCopies(this.#agyHome)) {
       for (const path of await files.list(folder)) {
@@ -539,6 +548,9 @@ export class AgentHost {
       case "error":
         this.#failed(agent, mine, event);
         break;
+      case "models":
+        if (event.models.length) this.#codexes = event.models;
+        break;
       case "usage":
         // Views watch it, and it is still known after a restart.
         if (isOn("usage")) Services.prefs.setStringPref(USAGE, JSON.stringify(event.windows));
@@ -659,7 +671,7 @@ export class AgentHost {
     const model = this.#modelOf(provider);
     // Gemini's is part of its models' names.
     const asked = pref("effort", "default");
-    const effort = provider === "claude" && asked !== "default" ? asked : "";
+    const effort = provider === "codex" ? pref("codex.effort", "low") : provider === "claude" && asked !== "default" ? asked : "";
     // A conversation is its provider's own. Another begins anew and is told what was said.
     const session = (chat?.session && (chat.provider ?? "claude") === provider && chat.session) || null;
     const kit = chat?.task ? "task" : "chat";
@@ -691,7 +703,7 @@ export class AgentHost {
     const instructions = kit === "task" ? TASK_INSTRUCTIONS : INSTRUCTIONS + (starts ? "" : NO_TASKS);
     const env = await this.#environment();
     const options = { command, cwd: this.#workFolder, env, spawn, emit: (event) => this.#heard(agent, event) };
-    agent.adapter = provider === "agy" ? new AgyAdapter({ ...options, env: agyEnvironment(env, this.#agyHome) }) : new ClaudeAdapter(options);
+    agent.adapter = provider === "agy" ? new AgyAdapter({ ...options, env: agyEnvironment(env, this.#agyHome) }) : provider === "codex" ? new CodexAdapter(options) : new ClaudeAdapter(options);
     const tools = toolNames(kit);
     const config = `${this.#folder}/mcp-${kit}.json`;
     agent.line = await this.#tools.open({ tools: definitions(kit), call: (name, args) => this.#call(agent, name, args) });
@@ -702,10 +714,10 @@ export class AgentHost {
       if (provider === "agy") {
         await this.#removeTraces();
         await this.#furnish(agyFiles({ home: this.#agyHome, instructions, servers, plugins: await this.#agyPlugins() }));
-      } else {
+      } else if (provider === "claude") {
         await this.#furnish([{ path: config, text: JSON.stringify(servers), mode: 0o600 }]);
       }
-      await agent.adapter.start(null, { model, effort, session, instructions, tools, config });
+      await agent.adapter.start(null, { model, effort, session, instructions, tools, config, servers });
     } catch (err) {
       lane.agent = null;
       agent.line?.close();
@@ -848,20 +860,25 @@ export class AgentHost {
   }
 
   async #askAgyModels() {
-    const command = await this.#find("agy");
-    if (!command) return;
+    if (!(await this.#find("agy"))) return;
     await this.#agyPlugins();
+    const found = agyModels(await this.#runOnce("agy", ["models"], agyEnvironment(await this.#environment(), this.#agyHome)));
+    if (found.length) this.#geminis = found;
+  }
+
+  // One command of a CLI's, to its end. Resolves to what it printed.
+  async #runOnce(name, args, env = null) {
+    const command = await this.#find(name);
+    if (!command) return "";
     let said = "";
-    const env = agyEnvironment(await this.#environment(), this.#agyHome);
     const ended = Promise.withResolvers();
-    const child = await spawn({ command, args: ["models"], env, cwd: this.#workFolder, onLine: (line) => (said += `${line}\n`), onExit: () => ended.resolve() });
+    const child = await spawn({ command, args, env: env ?? (await this.#environment()), cwd: this.#workFolder, onLine: (line) => (said += `${line}\n`), onExit: () => ended.resolve() });
     const late = setTimeout(() => child.kill(), 15000);
     child.begin();
     child.end();
     await ended.promise;
     clearTimeout(late);
-    const found = agyModels(said);
-    if (found.length) this.#geminis = found;
+    return said;
   }
 
   // MARK: asking aside
@@ -878,7 +895,7 @@ export class AgentHost {
     this.#tell({ type: "list" });
   }
 
-  // One question to a small model of Claude's that has no tools and is gone
+  // One question to a small model that has no tools and is gone
   // afterwards. Resolves to its answer.
   async #askAside(instructions, question) {
     const model = await this.#aside(instructions);
@@ -895,7 +912,9 @@ export class AgentHost {
   // Haiku 5.5 often thinks first, 3 to 6 s, whatever it is told. Where someone
   // waits for the words, Sonnet with effort "low" is quicker.
   async #aside(instructions, { model = "haiku", effort } = {}) {
-    const command = await this.#findProvider("claude");
+    // Codex's, for someone who chose Codex or has no Claude Code.
+    const codex = this.#provider === "codex" || (!(await this.#find("claude")) && !!(await this.#find("codex")));
+    const command = await this.#findProvider(codex ? "codex" : "claude");
     const { promise, resolve, reject } = Promise.withResolvers();
     promise.catch(() => {});
     let said = "";
@@ -905,7 +924,8 @@ export class AgentHost {
       else if (event.type === "error") reject(new Error(event.message));
       else if (event.type === "text") hear?.((said += event.text));
     };
-    const adapter = new ClaudeAdapter({ command, cwd: this.#workFolder, env: { ...(await this.#environment()), MAX_THINKING_TOKENS: "0" }, spawn, emit: heard });
+    const env = await this.#environment();
+    const adapter = codex ? new CodexAdapter({ command, cwd: this.#workFolder, env, spawn, emit: heard }) : new ClaudeAdapter({ command, cwd: this.#workFolder, env: { ...env, MAX_THINKING_TOKENS: "0" }, spawn, emit: heard });
     let late = 0;
     const stop = () => {
       clearTimeout(late);
@@ -916,7 +936,7 @@ export class AgentHost {
     if (this.#stopped) throw new Error("ArcMod is quitting");
     this.#helpers.add(adapter);
     try {
-      await adapter.start(null, { model, effort, instructions });
+      await adapter.start(null, codex ? { model: "gpt-6-luna", effort: "none", instructions, passing: true } : { model, effort, instructions });
     } catch (err) {
       await stop();
       throw err;
@@ -946,7 +966,8 @@ export class AgentHost {
   }
 
   get #provider() {
-    return pref("provider", "claude") === "agy" && this.#agyOffered ? "agy" : "claude";
+    const chosen = pref("provider", "claude");
+    return chosen === "codex" || (chosen === "agy" && this.#agyOffered) ? chosen : "claude";
   }
 
   #modelOf(provider) {
@@ -962,9 +983,9 @@ export class AgentHost {
   choices() {
     // The list is Google's and changes, so it is asked for once, for the next time.
     if (this.#agyOffered && !this.#geminis) this.#askAgyModels().catch((err) => this.log.warn("agy didn't list its models", err));
-    return Object.entries(PROVIDERS).filter(([provider]) => provider !== "agy" || this.#agyOffered).map(([provider, { name, models }]) => ({
+    return Object.entries(PROVIDERS).filter(([provider]) => provider !== "agy" || this.#agyOffered).map(([provider, { name }]) => ({
       name: provider === "agy" ? "Gemini (Antigravity)" : name,
-      models: (provider === "agy" && this.#geminis ? [...models.filter(({ id }) => !this.#geminis.some((each) => each.id === id)), ...this.#geminis] : models).map((model) => ({ ...model, provider, chosen: provider === this.#provider && model.id === this.#modelOf(provider) })),
+      models: this.#modelsOf(provider).map((model) => ({ ...model, provider, chosen: provider === this.#provider && model.id === this.#modelOf(provider) })),
     }));
   }
 
@@ -973,8 +994,15 @@ export class AgentHost {
     const provider = this.#provider;
     const id = this.#modelOf(provider);
     if (!id) return PROVIDERS[provider].name;
-    const known = [...PROVIDERS[provider].models, ...(provider === "agy" ? (this.#geminis ?? []) : [])].find((model) => model.id === id);
-    return known?.name ?? id;
+    return this.#modelsOf(provider).find((model) => model.id === id)?.name ?? id;
+  }
+
+  // Codex's own list is all that the user's plan has. Google's leaves out some that work.
+  #modelsOf(provider) {
+    const { models } = PROVIDERS[provider];
+    if (provider === "codex") return this.#codexes ?? models;
+    const more = (provider === "agy" && this.#geminis) || [];
+    return [...models.filter(({ id }) => !more.some((each) => each.id === id)), ...more];
   }
 
   /** How much of the plan is used, in lines for a menu. Only Claude Code says. */

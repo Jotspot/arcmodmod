@@ -163,7 +163,7 @@ The two unregistered alternates duplicate existing local selectors. Space comman
 
 ## Complete NIB action list
 
-Route counts: 108 local-policy, 26 native text/formatting responders, 5 native system, 3 native appearance, 2 native diagnostics, 13 service/integration, 5 unavailable backend features. Classification is distinct from a live pass. Key labels preserve source characters and Shift implied by uppercase; current Settings/runtime menus take precedence.
+Route counts: 115 local-policy, 26 native text/formatting responders, 5 native system, 3 native appearance, 2 native diagnostics, 9 service/integration, 2 unavailable backend features. Classification is distinct from a live pass. Key labels preserve source characters and Shift implied by uppercase; current Settings/runtime menus take precedence.
 
 | Action | Selector | NIB chord | Binding ID | Route |
 |---|---|---|---|---|
@@ -202,7 +202,7 @@ Route counts: 108 local-policy, 26 native text/formatting responders, 5 native s
 | Open Task Manager | openTaskManager: | — | — | local-policy |
 | New Profile | newProfile: | — | — | local-policy |
 | Copy URL as Markdown | copyCurrentURLAsMarkdown: | Alt+Shift+Cmd+C | copyCurrentURLMarkdown | local-policy |
-| Edit Boost | editBoost: | — | — | serviceOrIntegration |
+| Edit Boost | editBoost: | — | — | local-policy |
 | Enter/Exit Full Screen | toggleFullScreen: | Ctrl+Cmd+f | fullscreen | local-policy |
 | Rename Space | renameFocusedSpace: | — | — | local-policy |
 | View Library | toggleLibrary: | Shift+Cmd+L | viewLibrary | local-policy |
@@ -226,7 +226,7 @@ Route counts: 108 local-policy, 26 native text/formatting responders, 5 native s
 | View Source | viewSource: | Alt+Cmd+u | viewSource | local-policy |
 | View Media | viewScreenshotsAndCaptures: | — | — | local-policy |
 | New Window | newWindow: | Cmd+n | newWindow | local-policy |
-| New Note | newNote: | Ctrl+Shift+N | newNote | unavailable-feature |
+| New Note | newNote: | Ctrl+Shift+N | newNote | local-policy |
 | Refresh the Page | reloadPage: | Cmd+r | reloadPage | local-policy |
 | Restore Last Closed Tab | reopenLastTab: | Shift+Cmd+T | reopenLastClosedTab | local-policy |
 | Hide Other Windows | hideOtherApplications: | Alt+Cmd+h | hideOthers | local-policy |
@@ -241,9 +241,9 @@ Route counts: 108 local-policy, 26 native text/formatting responders, 5 native s
 | New Tab… | newWindowForTab: | Cmd+t | newTab | local-policy |
 | Collapse Pinned Section | collapsePinnedSection: | — | — | local-policy |
 | Previous Tab | previousTab: | Alt+Cmd+ | selectPreviousTab | local-policy |
-| View Boosts | viewBoosts: | — | — | serviceOrIntegration |
+| View Boosts | viewBoosts: | — | — | local-policy |
 | Cycle Tab Forward | cycleTabForward: | Ctrl+Cmd+ | cycleTabForward | local-policy |
-| New Boost | newBoost: | — | — | serviceOrIntegration |
+| New Boost | newBoost: | — | — | local-policy |
 | Copy URL | copyCurrentURL: | Shift+Cmd+C | copyCurrentURL | local-policy |
 | Print | printPage: | Cmd+p | printPage | local-policy |
 | Capture in Portrait Mode | capturePrettyScreenshot: | — | capturePrettyScreenshot | local-policy |
@@ -273,11 +273,11 @@ Route counts: 108 local-policy, 26 native text/formatting responders, 5 native s
 | New Legacy Boost (Advanced) | newLegacyBoost: | — | — | serviceOrIntegration |
 | New Space… | newSpace: | — | newSpace | local-policy |
 | Save Page As | save: | Shift+Cmd+S | savePageAs | local-policy |
-| New Note (in Split) | newNoteInSplitView: | Ctrl+Alt+n | newNoteInSplitView | unavailable-feature |
+| New Note (in Split) | newNoteInSplitView: | Ctrl+Alt+n | newNoteInSplitView | local-policy |
 | Add Extension… | navigateToChromeWebStore: | — | — | local-policy |
 | Capture Full Page | captureFullPage: | — | captureFullPage | local-policy |
 | Find Next | arc_performFindPanelAction: | Cmd+g | findNext | local-policy |
-| New Easel | newEasel: | Ctrl+Shift+E | newEasel | unavailable-feature |
+| New Easel | newEasel: | Ctrl+Shift+E | newEasel | local-policy |
 | Toggle Developer Mode | toggleDeveloperMode: | Ctrl+d | toggleDeveloperMode | local-policy |
 | Contact the Team | contactTheTeam: | — | — | serviceOrIntegration |
 | Separate Page from Split View | separateTabFromSplitView: | — | separateTabFromSplitView | local-policy |
@@ -299,7 +299,7 @@ Route counts: 108 local-policy, 26 native text/formatting responders, 5 native s
 | Blank Window | blankWindow: | Ctrl+Cmd+n | newBlankWindow | local-policy |
 | Open Little Arc or Peek in… | openInCurrentSpace: | Cmd+o | openTabIn | local-policy |
 | Restore Data | presentRestoreDataFlow: | — | — | local-policy |
-| View Easels & Notes | viewEaselsAndNotes: | — | — | serviceOrIntegration |
+| View Easels & Notes | viewEaselsAndNotes: | — | — | local-policy |
 | New Tab… | newWindowForTab: | Cmd+t | — | local-policy |
 | Zoom | performZoom: | — | — | nativeSystem |
 | Bring All to Front | arrangeInFront: | — | — | nativeSystem |

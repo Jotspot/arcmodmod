@@ -149,7 +149,7 @@ try {
   await ask("press", "ask");
   check("⌘J again opens the chat", await until(async () => (await js(`return !document.querySelector("#agents-sidebar").hidden && !document.querySelector("#agents-quick")`)) === true));
   interface Inside { inside: boolean; right: number; frame: number; wide: number; edge: number; chat: string; page: string }
-  interface Side { folder: string[]; hidden: string[]; faces: { tab: string; pose: string }[]; front: string; rows: number; at: number; tall: number; tiles: string[]; bare: number[]; closed: string[] }
+  interface Side { folder: string[]; hidden: string[]; faces: { tab: string; pose: string }[]; front: string; rows: number; at: number; tall: number; name: number; tiles: string[]; bare: number[]; closed: string[] }
   const inside = async (): Promise<Inside> => (await ask("inside")) as Inside;
   const side = async (): Promise<Side> => (await ask("side")) as Side;
   const windowPicture = async (name: string): Promise<void> => { if (pictures !== undefined) await ask("window", join(pictures, `${name}.png`)); };
@@ -221,6 +221,7 @@ try {
   const whole = (now: Side): boolean => now.folder.length >= 3 && now.at >= 0 && now.hidden.length === now.folder.length - 2 && now.tall === now.folder.length * 40 && now.bare.length === 0;
   check("its tabs are in a folder in Arc's list, in one's place", await until(async () => whole(await side()), 25), await side());
   const during = await side();
+  check("the folder's name starts where other tabs' do, not where one with a speaker does", during.name === 36, during);
   check("the face is on the user's own tab", during.faces.length === 1 && during.faces[0]?.tab === during.front && !during.hidden.includes(during.front), during);
   await picture("9-working");
   await windowPicture("9-window");

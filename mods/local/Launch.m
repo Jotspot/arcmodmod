@@ -22,6 +22,8 @@ NSDictionary<NSString *, NSString *> *ArcModFlagOverrides(void) {
 		// Arc's own flag for giving outside testers its Developer menu. The build makes the menu a full one (tools/patch-local-mode.ts).
 		@"external-qa-access-for-developer-menu-enabled": On(@"ArcModDeveloperMenu"),
 		@"browse-for-me-enabled": On(@"ArcModBrowseForMe"),
+		// Boosts, kept on this Mac (Boosts.m).
+		@"boosts-v2-enabled": @"true",
 		// Offline LaunchDarkly drops Arc's Metal window background renderer to its false code default.
 		@"metal-window-background-rendering-enabled": @"true",
 		// With both on, Arc makes no page for a restored window's open tab and waits for the engine to hand it back.

@@ -1,6 +1,7 @@
 #import "BrowseForMe.h"
 #import "BrowseForMePage.h"
 #import "Log.h"
+#import "PageRequests.h"
 #import "PageText.h"
 #import "TidyTabs.h"
 #import <AppKit/AppKit.h>
@@ -682,6 +683,7 @@ static void Answer(id<ArcModPageTools> tools, ArcModBrowseTab *tab, NSString *pa
 	NSString *request = paused[@"requestId"];
 	id address = [paused[@"request"] isKindOfClass:NSDictionary.class] ? paused[@"request"][@"url"] : nil;
 	NSURL *url = [address isKindOfClass:NSString.class] ? [NSURL URLWithString:address] : nil;
+	if ([url.host isEqual:@"notes.arcmod.invalid"]) return; // answered in Notes.m
 	ArcModBrowse *browse = IsSite(url) ? tab.searches[SearchIn(url) ?: @""] : nil;
 	if (browse && IsPage(url) && [paused[@"resourceType"] isEqual:@"Document"]) {
 		if (browse == tab.currentSearch) [browse expectCoverForPage:PageView(tab.contents)];
@@ -741,7 +743,7 @@ static void Prepare(id navigation, NSURL *url) {
 		if (later) Answer(later, weakTab, payload);
 	}];
 	NSError *error;
-	BOOL on = identifier && [tools execute:Fetch(@"enable", @{@"patterns": @[@{@"urlPattern": @"https://search.arc.net/*", @"requestStage": @"Request"}]}) completion:^(__unused NSString *result, NSError *failure) {
+	BOOL on = identifier && [tools execute:Fetch(@"enable", @{@"patterns": ArcModRequestPatterns(tools, @"https://search.arc.net/*")}) completion:^(__unused NSString *result, NSError *failure) {
 		if (failure) Log([@"the engine can't answer for the page: " stringByAppendingString:failure.localizedDescription]);
 	} error:&error];
 	if (on) {

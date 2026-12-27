@@ -12,6 +12,7 @@
 #import <objc/message.h>
 #import "../local/Log.h"
 #import "../local/AutoPicture.h"
+#import "../local/ClipImage.h"
 #import "../local/Agents.h"
 #import "../local/Launch.h"
 #import "../local/ServicePolicy.h"
@@ -21,6 +22,9 @@
 #import "../local/CommandBarAI.h"
 #import "../local/InstantLinks.h"
 #import "../local/InstantOpenRow.h"
+#import "../local/Boosts.h"
+#import "../local/GiftArc.h"
+#import "../local/Notes.h"
 #import "../local/BrowseForMe.h"
 #import "../local/LiveCalendar.h"
 #import "../local/AskPage.h"
@@ -272,7 +276,8 @@ static BOOL ArcModApplyAppName(void) {
 // only for the same site. The patched decision in Arc reads ARCMOD_LITTLE_ARC_PER_LINK (tools/little-arc-bridge.ts);
 // it's set and read on the main thread.
 static BOOL ArcModOneLittleArc(void) {
-	return ![NSUserDefaults.standardUserDefaults boolForKey:ArcModLittleArcPerLinkKey];
+	id saved = [NSUserDefaults.standardUserDefaults objectForKey:ArcModLittleArcPerLinkKey]; // off until it's turned on, as in Arc
+	return saved && ![saved boolValue];
 }
 
 static void ArcModApplyLittleArcSetting(void) {
@@ -360,6 +365,7 @@ static void ArcModRefreshSettingsPane(void);
 	ArcModImportFromArc();
 }
 
+- (void)showNotes:(id)sender { [NSApp sendAction:NSSelectorFromString(@"viewEaselsAndNotes:") to:nil from:sender]; }
 - (void)importFromBrowser:(NSMenuItem *)sender {
 	ArcModImportOfferDone();
 	if ([sender.representedObject isKindOfClass:NSString.class]) ArcModOpenImportWindow(sender.representedObject);
@@ -678,6 +684,7 @@ static void ArcModInstallMenu(void) {
 	add(@"Show Welcome…", @selector(showWelcome:));
 	[sub addItem:NSMenuItem.separatorItem];
 	if (ArcModSafariStreamingAvailable()) add(@"Open This Site in WebKit", @selector(swapEngine:));
+	add(@"Easels & Notes", @selector(showNotes:));
 	if (ArcModAgentsAvailable()) add(@"Show Agent Chat", @selector(showAgentChat:));
 	add(@"Import from Arc…", @selector(importFromArc:));
 	[sub addItemWithTitle:@"Import from Another Browser" action:nil keyEquivalent:@""].submenu = ArcModBrowsersMenu();
@@ -1407,6 +1414,16 @@ static NSSwitch *ArcModSettingsSwitch(BOOL on, SEL action, BOOL enabled) {
 	return control;
 }
 
+// Which engine plays Netflix and Spotify. Its own setting, whatever the switch for WebKit says.
+static NSPopUpButton *ArcModProtectedVideoChoice(void) {
+	NSPopUpButton *choice = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+	[choice addItemsWithTitles:@[@"Chromium", @"WebKit"]];
+	[choice selectItemAtIndex:ArcModFairPlayOn() && ArcModFairPlayAvailable() ? 0 : 1];
+	choice.target = gSettingsTarget;
+	choice.action = @selector(setFairPlay:);
+	choice.enabled = ArcModFairPlayAvailable();
+	return choice;
+}
 static NSButton *ArcModSettingsButton(NSString *title, SEL action, BOOL enabled) {
 	NSButton *button = [NSButton buttonWithTitle:title target:gSettingsTarget action:action];
 	button.enabled = enabled;
@@ -1564,12 +1581,13 @@ static NSView *ArcModBuildSettingsPane(void) {
 				ArcModSettingsSwitch(ArcModAutoPictureOn(), @selector(setAutoPicture:), YES)),
 			ArcModSettingsRow(@"WebKit for some sites", !ArcModSafariStreamingAvailable()
 				? @"Only needed on Arc Engine."
-				: @"For protected streams like Netflix and Spotify. To swap any site, choose View → Open This Site in WebKit, or in Chromium. Extensions don\u2019t run in WebKit.",
+				: @"Lets sites open in Safari\u2019s engine. To swap any site, choose View → Open This Site in WebKit, or in Chromium. Extensions don\u2019t run in WebKit.",
 				ArcModSettingsSwitch(ArcModSafariStreamingOn(), @selector(setSafariStreaming:), ArcModSafariStreamingAvailable())),
-			ArcModSettingsRow(@"Play Netflix and Spotify in the tab itself (beta)", !ArcModFairPlayAvailable()
-				? @"Needs macOS 14 and Arc Engine."
-				: @"Apple's protection plays inside the normal tab, with your extensions. Both sites see Safari there, so they may ask you to sign in again. Takes effect when you reopen ArcMod.",
-				ArcModSettingsSwitch(ArcModFairPlayOn() && ArcModFairPlayAvailable(), @selector(setFairPlay:), ArcModFairPlayAvailable())),
+			ArcModSettingsRow(@"Play Netflix and Spotify in", !ArcModSafariStreamingAvailable()
+				? @"Only needed on Arc Engine."
+				: !ArcModFairPlayAvailable() ? @"Chromium needs macOS 14 and a newer Arc Engine for this."
+				: @"Chromium plays them in the normal tab, with your extensions. WebKit is Safari\u2019s engine, and works here even with \u201cWebKit for some sites\u201d off. Either may ask you to sign in again. Takes effect when you reopen ArcMod.",
+				ArcModProtectedVideoChoice()),
 			ArcModSettingsRow(@"Sites in WebKit", [ArcModSafariStreamingSites() componentsJoinedByString:@", "],
 				ArcModSettingsButton(@"Edit…", @selector(editStreamingSites:), ArcModSafariStreamingAvailable())),
 		]),
@@ -1723,7 +1741,7 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 }
 - (void)setOneLittleArc:(NSSwitch *)sender { ArcModSetOneLittleArc(sender.state == NSControlStateValueOn); }
 - (void)setAutoPicture:(NSSwitch *)sender { ArcModSetAutoPictureOn(sender.state == NSControlStateValueOn); }
-- (void)setFairPlay:(NSSwitch *)sender { [NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:ArcModFairPlayKey]; }
+- (void)setFairPlay:(NSPopUpButton *)sender { [NSUserDefaults.standardUserDefaults setBool:sender.indexOfSelectedItem == 0 forKey:ArcModFairPlayKey]; }
 - (void)setSafariStreaming:(NSSwitch *)sender { ArcModSetSafariStreamingOn(sender.state == NSControlStateValueOn); }
 - (void)editStreamingSites:(id)sender {
 	(void)sender;
@@ -2224,6 +2242,8 @@ __attribute__((constructor)) static void ArcModInit(void) {
 	ArcModInstallExtensionIconFix();
 	ArcModInstallSiteMenuScroll();
 	ArcModInstallAutoPicture();
+	ArcModInstallClipImage();
+	ArcModInstallNotes();
 	ArcModInstallAgents();
 	ArcModWatchLaunch();
 	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
@@ -2289,7 +2309,7 @@ __attribute__((constructor)) static void ArcModInit(void) {
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModInstallMenu(); ArcModInstallWindowBadges(); });
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModInstallMenu(); ArcModInstallWindowBadges(); });
 		// After the window is up and the menu has its Import item.
-		[[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(__unused NSNotification *quit) { gQuitting = YES; ArcModCloseOnboarding(); }];
+		[[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(__unused NSNotification *quit) { gQuitting = YES; ArcModCloseOnboarding(); ArcModFinishSavingBoosts(); }];
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModOfferImport(60); });
 		[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event) {
 			ArcModConsolidateLittleWindows(event.object);

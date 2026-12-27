@@ -6,9 +6,10 @@ People install with one line, which has no quarantine step because `curl` doesn'
 curl -fsSL https://github.com/OWNER/NAME/releases/latest/download/install.sh | bash
 ```
 
-A release is a GitHub release tagged `vX.Y.Z` (not a draft or prerelease) with two files, both made by `tools/build-addon.ts`:
+A release is a GitHub release tagged `vX.Y.Z` (not a draft or prerelease) with three files, all made by `tools/build-addon.ts`:
 
 - `install.sh`, from `site/install-addon.sh`, with the versions and checksums filled in.
+- `uninstall.sh`, from `site/uninstall.sh`: moves the app and all it keeps to the Trash, after asking. Test: `tools/test-uninstall.sh`.
 - `addon.tar.xz` (about 45 MB, nearly all of it the import window): the changed files, Info.plist keys and bytes of Arc's
   executable. Arc and the engine aren't in it. The installer gets them from upstream's release, whose checksum it knows.
 
@@ -24,7 +25,7 @@ bun tools/build-addon.ts --release v1.1.0 --repo OWNER/NAME --dmg <the DMG> --sh
 tools/test-install-addon.sh <addon> <apps> <the DMG>
 ```
 
-The tests open nothing. Install it yourself and try it before uploading both files. To move to a newer ArcMod, merge upstream's
+The tests open nothing. Install it yourself and try it before uploading the three files. To move to a newer ArcMod, merge upstream's
 source first, then use that release's DMG; the tweaks still get a version of their own.
 
 ## How updates work

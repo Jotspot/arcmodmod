@@ -146,11 +146,19 @@ int main(void) {
 		};
 		Require(firstLaunch(nil, NO), "Netflix and Spotify have to play in the tab unless someone chose otherwise");
 		Require(firstLaunch(@[@"netflix.com", @"spotify.com", @"example.com"], NO), "adding a site isn't a choice against it");
-		Require(!firstLaunch(@[@"spotify.com"], NO), "someone who took Netflix off the list would get it anyway");
-		[defaults removeObjectForKey:ArcModSafariStreamingSitesKey];
-		ArcModSettleFairPlay();
-		Require(!ArcModFairPlayOn(), "putting a site back mustn't turn it on");
-		Require(!firstLaunch(nil, YES), "someone who had switched off Safari's engine would get it anyway");
+		Require(firstLaunch(@[@"spotify.com"], NO) && firstLaunch(nil, YES), "WebKit's list and switch mustn't change it");
+		NSURL *film = [NSURL URLWithString:@"https://www.netflix.com/watch/1"], *other = [NSURL URLWithString:@"https://example.com/"];
+		[defaults removeObjectForKey:kKeptSitesKey];
+		for (NSNumber *off in @[@NO, @YES]) {
+			firstLaunch(nil, off.boolValue);
+			Require(!ArcModProtectedInWebKit(film), "Chromium was picked");
+			[defaults setBool:NO forKey:ArcModFairPlayKey];
+			Require(ArcModProtectedInWebKit(film) && !ArcModProtectedInWebKit(other), "WebKit was picked, whatever its switch for other sites says");
+			Require(ArcModPlaysInSafari([TestTab new], film) && !ArcModPlaysInSafari([TestTab new], other), "the wrong sites open in WebKit");
+		}
+		[defaults setObject:@[@"netflix.com"] forKey:kKeptSitesKey];
+		Require(!ArcModProtectedInWebKit(film), "a site put back in Chromium by hand has to stay there");
+		[defaults removeObjectForKey:kKeptSitesKey];
 		Require(firstLaunch(nil, NO), "a new install has to start with it on");
 		[defaults setBool:YES forKey:ArcModChromiumStreamingKey];
 		[defaults setObject:@[] forKey:ArcModSafariStreamingSitesKey];

@@ -29,6 +29,7 @@
     "cycleToNextRecentTab:",
     "cycleToPreviousRecentTab:",
     "duplicate:",
+    "editBoost:",
     "editSpaceTheme:",
     "exit:",
     "expandAllFolders:",
@@ -50,9 +51,13 @@
     "navigateToChromeExtensionsPage:",
     "navigateToChromeWebStore:",
     "networkInspector:",
+    "newBoost:",
     "newIncognitoWindow:",
     "newList:",
     "newLittleBrowserWindow:",
+    "newEasel:",
+    "newNote:",
+    "newNoteInSplitView:",
     "newProfile:",
     "newSpace:",
     "newWindow:",
@@ -99,8 +104,10 @@
     "toggleSelectedItemsPinned:",
     "toggleSpaceManager:",
     "userQuitApp:",
-    "viewSource:",
+    "viewBoosts:",
+    "viewEaselsAndNotes:",
     "viewScreenshotsAndCaptures:",
+    "viewSource:",
     "zoomIn:",
     "zoomOut:"
   ],
@@ -153,6 +160,9 @@
     "newBlankWindow",
     "newFolder",
     "newIncognitoWindow",
+    "newEasel",
+    "newNote",
+    "newNoteInSplitView",
     "newSpace",
     "newTab",
     "newWindow",
@@ -196,9 +206,6 @@
   ],
   "unavailableBindingIDs": [
     "joinLiveMeeting",
-    "newEasel",
-    "newNote",
-    "newNoteInSplitView",
     "peekEmail"
   ]
 }

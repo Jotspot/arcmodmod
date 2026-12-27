@@ -8,7 +8,7 @@ describe("complete menu shortcut coverage", () => {
     const rows = auditShortcutCoverage(snapshot.entries);
     expect(rows).toHaveLength(162);
     expect(rows.filter((row) => row.bindingId)).toHaveLength(89);
-    expect(rows.filter((row) => row.route === "unavailable-feature")).toHaveLength(5);
+    expect(rows.filter((row) => row.route === "unavailable-feature")).toHaveLength(2);
     expect(rows.find((row) => row.selector === "copyAction:")?.route).toBe("local-policy");
     expect(rows.find((row) => row.selector === "undo:")?.route).toBe("nativeResponder");
   });
@@ -22,7 +22,7 @@ describe("complete menu shortcut coverage", () => {
   });
   test("requires registered callback permissions and retains service denial", () => {
     expect(() => auditShortcutCoverage(snapshot.entries, { ...policy, bindingIDs: policy.bindingIDs.filter((item) => item !== "addressBar") })).toThrow("addressBar");
-    expect(() => auditShortcutCoverage(snapshot.entries, { ...policy, bindingIDs: [...policy.bindingIDs, "newNote"] })).toThrow("unavailable binding admitted");
+    expect(() => auditShortcutCoverage(snapshot.entries, { ...policy, bindingIDs: [...policy.bindingIDs, "peekEmail"] })).toThrow("unavailable binding admitted");
   });
   test("unknown future menu actions fail instead of being broadly admitted", () => {
     expect(() => auditShortcutCoverage([...snapshot.entries, { ...snapshot.entries[0]!, selector: "unknownNewAction:", title: "Future action", bindingId: null }])).toThrow("unknownNewAction:");

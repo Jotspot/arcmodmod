@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { servicePolicyHeader } from "./service-policy";
 import { shortcutPolicyHeader } from "./shortcut-policy";
+import { swiftObject } from "./swift-object";
 
 const root = join(import.meta.dir, "..");
 const local = join(root, "mods/local");
@@ -41,7 +42,7 @@ const test = async (name: string, files: readonly string[], args: readonly strin
 };
 
 const passed = await Promise.all([
-  test("ArcModViewsTest", [join(local, "Views.test.m"), ...sources], [pictures]),
+  test("ArcModViewsTest", [join(local, "Views.test.m"), ...sources, ...swiftObject(root)], [pictures]),
   test("ArcModSwapTest", [join(local, "EngineSwap.test.m"), join(local, "SafariStreaming.m")], []),
 ]);
 if (passed.includes(false)) process.exit(1);

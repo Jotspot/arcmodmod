@@ -33,7 +33,7 @@ const internal = "Arc's own message between two parts of the app after the press
 // Routes of "same result by every route" name their way in themselves.
 const byRoute = new Map(features.flatMap((feature) => feature.routes.map((route) => [route.entry, `${feature.name} by ${route.entry}`] as const)));
 const local = new Set(policy.selectors);
-const servers = new Set([...routing.serviceOrIntegration, "newNote:", "newEasel:", "newNoteInSplitView:", "peekEmail:", "joinLiveMeeting:", "openResources:"]);
+const servers = new Set([...routing.serviceOrIntegration, "peekEmail:", "joinLiveMeeting:", "openResources:"]);
 // "menu bar" presses none of these. The ones after Full Screen are in the Help menu, which it leaves alone.
 const skipped = /Quit Arc|Hide|Default Browser|Force Refresh|Record Trace|Speaking|Full Screen|Copy Arc Info|Essential Keyboard Shortcuts|Getting Started|Open Task Manager|Restore Data|Reveal Arc Data/;
 // What Arc calls an item while it runs, where its menu file has another name.
@@ -73,7 +73,9 @@ const rules: readonly Rule[] = [
   [/^app command: (BrowserWindow|LittleBrowserWindow) close$/, covered("no", "New window by menu bar: New Window", "the extra window closes again")],
   [/^app command: LittleBrowserWindow openInCurrentSpace:$/, covered("ArcMod allows it", "Little Arc, then move the page to the sidebar", "the page is in the main window")],
   [/^app command: (BrowserWindow|LittleBrowserWindow) /, gap("no", "a window's own command that no menu item we press has")],
-  [/^app command: MainWindowController (editBoost|exportArcNotes|joinLiveMeeting|newBoost|newEasel|newNote|newNoteInSplitView|peekEmail|sendCurrentTabToDia|viewBoosts|viewEaselsAndNotes|openResources):$/, server("notes, easels, boosts, calendar and mail need Arc's servers")],
+  [/^app command: MainWindowController (exportArcNotes|joinLiveMeeting|peekEmail|sendCurrentTabToDia|openResources):$/, server("calendar and mail need Arc's servers")],
+  [/^app command: MainWindowController (newEasel|newNote|newNoteInSplitView|viewEaselsAndNotes):$/, gap("ArcMod allows it", "notes and Easels on this Mac; tools/test-easels.ts checks them without the app")],
+  [/^app command: MainWindowController (newBoost|editBoost|viewBoosts):$/, gap("ArcMod allows it", "Boosts, kept on this Mac; tools/boosts-bridge.test.ts checks how they're kept")],
   [/^app command: MainWindowController /, covered("ArcMod allows it", everyMenuCheck, "its menu item isn't greyed out")],
   // What macOS tells the app.
   [/^app event: applicationDockMenu:$/, covered("no", everyMenuCheck, "the menu has its items")],
@@ -91,7 +93,8 @@ const rules: readonly Rule[] = [
   [/^context menu: ContentPanelSplitViewMenuItemType\.copyLink/, covered("needs Arc's servers", "the menu of a split view's pane has no Share Split View", "ArcMod takes it out of the menu")],
   [/^button: .*onTapShareSplitView$/, covered("needs Arc's servers", "the address bar has no Share Split View button", "ArcMod takes it out")],
   [/^button: .*onDidClickShareFolderListCell$/, none("needs Arc's servers", "a button on a folder's row that this version of Arc has but never shows")],
-  [/^context menu: .*([bB]oost|newNote|newEasel|liveCalendar|LiveCalendar|copyGithubPullRequestNumber|LiveFolder|liveFolder|joinLive)/, server("boosts, notes, easels, calendar and GitHub folders are off in ArcMod")],
+  [/^context menu: .*(liveCalendar|LiveCalendar|copyGithubPullRequestNumber|LiveFolder|liveFolder|joinLive)/, server("calendar and GitHub folders are off in ArcMod")],
+  [/^context menu: .*([bB]oost|newNote|newEasel)/, gap("ArcMod allows it", "Boosts, Easels and notes, from the + menu and others")],
   [/^context menu: Tab\.(copyIDs|debugWebContentLifecycle|tidyTabTitleFeedback)$/, none("needs Arc's servers", "only The Browser Company's staff see it")],
   [/^context menu: (ContentPanelSplitViewMenuItemType|SplitViewPaneMenuOperation|SplitView)\./, covered("no", "right-clicking everything with a split view: nothing is greyed out without a reason", enabled)],
   [/^context menu: (Folder|SidebarContextMenuItemAction\.createSublist)/, covered("no", "right-clicking everything with a pinned tab in a folder selected: nothing is greyed out without a reason", enabled)],
@@ -122,9 +125,9 @@ const rules: readonly Rule[] = [
   [/^button: SidebarBanner\./, gap("no", "banners at the bottom of the sidebar")],
   [/^button: /, gap("not read", "a button nobody has looked at yet")],
   // The command bar runs a menu item by its command, with the state the menu had.
-  [/^command bar: menu item (recordTrace|cancelTrace|contactTheTeam|editBoost|exportArcNotes|newBoost|newEasel|newLegacyBoost|newNote|newNoteInSplitView|openBoostGallery|resourcesReleaseNotes|sendCurrentTabToDia|viewBoosts|viewEaselsAndNotes|visitHelpCenter|checkForUpdates)$/, server("a service of The Browser Company, or replaced by ArcMod")],
+  [/^command bar: menu item (recordTrace|cancelTrace|contactTheTeam|exportArcNotes|newLegacyBoost|openBoostGallery|resourcesReleaseNotes|sendCurrentTabToDia|visitHelpCenter|checkForUpdates)$/, server("a service of The Browser Company, or replaced by ArcMod")],
   [/^command bar: menu item /, covered("no", everyMenuCheck, "the command bar offers and runs the menu item itself; picking it there isn't checked")],
-  [/^command bar: (joinNextMeeting|newArcNote)$/, server("calendar and notes need Arc's servers")],
+  [/^command bar: (joinNextMeeting|newArcNote)$/, gap("needs Arc's servers", "calendar does; notes are ArcMod's own")],
   [/^command bar: /, gap("no", "a command only the command bar has")],
   // AppleScript.
   [/^AppleScript: get and set (index|minimized|visible|zoomed) of window$/, none("no", "Arc lists these as settable but has no code for it, with an account too")],

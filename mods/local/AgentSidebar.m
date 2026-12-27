@@ -1,4 +1,5 @@
 #import "AgentSidebar.h"
+#import "ArcField.h"
 #import "Log.h"
 #import <QuartzCore/QuartzCore.h>
 #import <malloc/malloc.h>
@@ -182,7 +183,6 @@ static id Held(id object, NSString *name) {
 }
 static NSColor *gInk;                   // what Arc's own tabs are written in
 static NSColor *gLine, *gBack, *gFront; // a folder of Arc's own in the sidebar, if there is one
-extern void object_setIvarWithStrongDefault(id object, Ivar ivar, id value);
 
 // Arc's own icon view (FolderIcon.FolderIconView), open or shut as Arc's folders are. Its setter for that is Swift's alone, so its two
 // halves are turned here as it does (0x101647af4). A drawing stands in for it where it isn't as expected.
@@ -239,7 +239,7 @@ extern void object_setIvarWithStrongDefault(id object, Ivar ivar, id value);
 	BOOL another = NO;
 	for (NSString *name in colors) {
 		if ([Held(_arcs, name) isEqual:colors[name]]) continue;
-		object_setIvarWithStrongDefault(_arcs, class_getInstanceVariable(_arcs.class, name.UTF8String), colors[name]);
+		ArcModSetField(_arcs, name, colors[name]);
 		another = YES;
 	}
 	if (another) _arcs.needsLayout = _arcs.needsDisplay = YES;
@@ -882,7 +882,9 @@ static void Measure(NSArray<NSOutlineView *> *lists) {
 			}
 			if (NSMinX(plate) >= 0 && NSMinX(plate) < 24) gLeft = NSMinX(plate), gRight = MAX(0, MIN(24, NSWidth(row.bounds) - NSMaxX(plate)));
 			if (NSWidth(picture) >= 12 && NSWidth(picture) <= 24 && NSMinX(picture) < 60) gIconAt = NSMinX(picture), gIcon = NSWidth(picture);
-			if (NSMinX(words) > NSMaxX(picture) && NSMinX(words) < gIconAt + 60) gTitleAt = NSMinX(words);
+			// A tab that plays sound has its speaker between the two, which pushes its name over; that isn't the usual place.
+			CGFloat gap = NSMinX(words) - NSMaxX(picture);
+			if (gap > 0) gTitleAt = gap < 18 ? NSMinX(words) : NSMaxX(picture) + 10;
 			gInk = title.textColor ?: gInk;
 			if (title.font.pointSize >= 10 && title.font.pointSize <= 18) gFont = title.font;
 			break;

@@ -29,6 +29,12 @@
 @end
 @implementation BrowserWindow
 @end
+@interface MovableWindow : NSWindow
+@end
+static BOOL gShows;
+@implementation MovableWindow
+- (BOOL)isVisible { return gShows; }
+@end
 static NSMapTable *gPages;
 id ArcModPageInFront(NSWindow *window) { return window ? [gPages objectForKey:window] : nil; }
 WKWebView *ArcModWebKitPage(__unused id contents) { return nil; }
@@ -75,12 +81,37 @@ int main(void) {
 		Check(film.mediaSession.out && !gHandling, "and so does going on in the other app");
 		UsePicture(YES); See(YES, a); UsePicture(NO); See(YES, a); Turn();
 		Check(!film.mediaSession.out, "a press in the browser window brings it back");
-		See(NO, a); Turn(); See(YES, a); Turn();
+		See(NO, a); Turn(); SawEvent(a);
+		Check(!ClickedPicture(), "an event in a browser window isn't one on the picture");
+		NSWindow *little = [MovableWindow new];
+		little.releasedWhenClosed = NO;
+		SawEvent(little);
+		Check(ClickedPicture(), "pausing, moving or resizing the picture is, however long the press");
+		Check(GoesBack(a, NO) && !GoesBack(a, YES) && !GoesBack(little, NO), "a browser window brought forward by the picture is the way back to its tab");
+		gPictureUsed -= 2;
+		Check(!GoesBack(a, NO), "and not when it's brought forward by something else");
+		Check(!ClickedPicture(), "but not for long after");
+		See(YES, a); Turn();
 		Check(!film.mediaSession.out, "coming back by the Dock too");
 		See(NO, a); Turn(); UsePicture(YES); See(YES, b); Turn();
 		Check(film.mediaSession.out && !gHandling && gWatched == b, "another browser window counts as one");
 		See(YES, a); Turn();
 		Check(!film.mediaSession.out, "and then back at its page it goes in");
+		// The user closes the picture and doesn't go back to its page.
+		Page *other = [Page new];
+		[gPages setObject:other forKey:b];
+		Leave(a); Turn(); gTookOut -= 3, gShows = YES;
+		Leave(b); Turn();
+		Check(film.mediaSession.out && !other.mediaSession.asked, "one picture at a time");
+		film.mediaSession.out = NO, gShows = NO, gTookOut = Now();
+		Leave(b); Turn();
+		Check(!other.mediaSession.asked, "nor while the first is still opening");
+		gTookOut -= 3; Leave(b); Turn();
+		Check(other.mediaSession.out && gPicturePage == other, "once it's closed, another page's video goes out");
+		Return(a); Turn();
+		Check(other.mediaSession.out, "and isn't put back at the first one's page");
+		Return(b); Turn();
+		Check(!other.mediaSession.out && !gPicturePage, "but at its own");
 		[NSUserDefaults.standardUserDefaults setVolatileDomain:@{kOffKey: @YES} forName:NSArgumentDomain];
 		int asked = film.mediaSession.asked; Leave(a); Turn();
 		Check(film.mediaSession.asked == asked, "nothing with the setting off");

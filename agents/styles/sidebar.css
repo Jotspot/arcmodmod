@@ -1156,18 +1156,21 @@
   }
 }
 
-/* On Liquid Glass, which ArcMod puts behind the page: only a tint of its own, deep enough to read on. */
+/* On Liquid Glass, which ArcMod puts behind the page. The column stands on Arc's own theme, so a thin tint is enough to read on; the box
+   floats over any page and needs more. */
 .za-glass {
   & #agents-sidebar {
-    --za-plate: light-dark(rgb(255 255 255 / 0.62), rgb(255 255 255 / 0.11));
+    --za-plate: light-dark(rgb(255 255 255 / 0.5), rgb(255 255 255 / 0.12));
+    --za-bubble: light-dark(rgb(255 255 255 / 0.42), rgb(255 255 255 / 0.14));
+    --za-dim: color-mix(in srgb, currentColor 74%, transparent);
 
     border-color: transparent;
-    background: light-dark(rgb(255 255 255 / 0.7), rgb(28 28 28 / 0.7));
+    background: light-dark(rgb(255 255 255 / 0.26), rgb(28 28 28 / 0.3));
   }
 
   & #agents-quick {
     border-color: transparent;
-    background: light-dark(rgb(255 255 255 / 0.6), rgb(28 28 28 / 0.6));
+    background: light-dark(rgb(255 255 255 / 0.45), rgb(28 28 28 / 0.48));
     box-shadow: 0 8px 24px rgb(0 0 0 / 0.14);
   }
 

@@ -16,6 +16,10 @@ const HELP = {
     missing: { text: "Install it with the command below, then ask again.", command: "curl -fsSL https://claude.ai/install.sh | bash" },
     auth: { text: "Sign in with this command in Terminal, then ask again.", command: "claude auth login" },
   },
+  codex: {
+    missing: { text: "Install it with the command below, then ask again.", command: "npm install -g @openai/codex" },
+    auth: { text: "Sign in with this command in Terminal, then ask again.", command: "codex login" },
+  },
   agy: {
     missing: { text: "Install it with the command below, then ask again.", command: "brew install --cask antigravity-cli" },
     auth: { text: "Open it with this command in Terminal and sign in there, then ask again.", command: "agy" },

@@ -1,4 +1,5 @@
 #import "MemberCard.h"
+#import "GiftArc.h"
 #import "Log.h"
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
@@ -499,7 +500,7 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 	ArcModCardText *about = [ArcModCardText text:[NSString stringWithFormat:@"You have %@. New versions come from GitHub, not The Browser Company. %@.",
 		[have componentsJoinedByString:@", on "], [acts componentsJoinedByString:@". "]] links:rows.updatesAllowed ? links : @{} receiver:receiver];
 
-	NSButton *gift = [NSButton buttonWithTitle:@"Share ArcMod" image:[NSImage imageWithSystemSymbolName:@"gift" accessibilityDescription:nil] target:self action:@selector(shareArcMod:)];
+	NSButton *gift = [NSButton buttonWithTitle:@"Share Arc Mod Mod" image:[NSImage imageWithSystemSymbolName:@"gift" accessibilityDescription:nil] target:self action:@selector(shareArcMod:)];
 	gift.imagePosition = NSImageLeading;
 	ArcModCardText *import = [ArcModCardText text:@"Coming from Arc? Click here to bring your spaces, tabs, logins and extensions over. Arc isn\u2019t changed."
 		links:rows.importAllowed ? @{@"Click here": @"importFromArc:"} : @{} receiver:receiver];
@@ -509,7 +510,7 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 	NSStackView *who = [NSStackView stackViewWithViews:@[name, more]];
 	NSStackView *boxes = [NSStackView stackViewWithViews:@[
 		Box(@[Row(Label(@"Name", 13, NSColor.labelColor), who)], 0), Box(@[top, Line(), about], 13),
-		Box(@[Row(Label(@"Gift ArcMod to a Friend", 13, NSColor.labelColor), gift), Line(), import], 13)]];
+		Box(@[Row(Label(@"Gift Arc Mod Mod to a Friend", 13, NSColor.labelColor), gift), Line(), import], 13)]];
 	boxes.orientation = NSUserInterfaceLayoutOrientationVertical;
 	boxes.spacing = 16;
 	boxes.translatesAutoresizingMaskIntoConstraints = NO;
@@ -577,7 +578,7 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 	if (picture) [[[NSSharingServicePicker alloc] initWithItems:@[picture]] showRelativeToRect:sender.bounds ofView:sender preferredEdge:NSRectEdgeMaxY];
 }
 - (void)shareArcMod:(NSButton *)sender {
-	[[[NSSharingServicePicker alloc] initWithItems:@[[NSURL URLWithString:@"https://github.com/CryogenicPlanet/arc"]]] showRelativeToRect:sender.bounds ofView:sender preferredEdge:NSRectEdgeMaxY];
+	ArcModShareArcModMod(sender, sender.bounds);
 }
 - (void)savePicture:(__unused id)sender {
 	if (!self.window) return;

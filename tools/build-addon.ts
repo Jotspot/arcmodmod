@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Makes a release of the tweaks: install.sh and addon.tar.xz, to upload to a GitHub release tagged with --release.
+// Makes a release of the tweaks: install.sh, uninstall.sh and addon.tar.xz, to upload to a GitHub release tagged with --release.
 //   bun tools/build-addon.ts --release v1.0.0 --repo owner/name --dmg <upstream's ArcMod-arm64.dmg> --sha256 <its checksum>
 //                            [--out build/addon] [--keep <folder>]   (--keep leaves both apps there, for tests)
 //
@@ -127,7 +127,8 @@ const installer = readFileSync(join(root, "site/install-addon.sh"), "utf8").repl
   return value;
 });
 writeFileSync(join(out, "install.sh"), installer, { mode: 0o755 });
+copyFileSync(join(root, "site/uninstall.sh"), join(out, "uninstall.sh"));
 
 console.log(`\nThe tweaks ${release}, on ArcMod ${base} (engine ${engine}):`);
-[archive, join(out, "install.sh")].forEach((file) => console.log(`  ${basename(file).padEnd(14)} ${(statSync(file).size / 1e6).toFixed(2)} MB`));
+[archive, join(out, "install.sh"), join(out, "uninstall.sh")].forEach((file) => console.log(`  ${basename(file).padEnd(14)} ${(statSync(file).size / 1e6).toFixed(2)} MB`));
 console.log(`  ${changed.length} files, ${removed.length} replaced or removed, ${info.length} settings in Info.plist, ${ranges.length} places in Arc's executable (${bytes(patched).length} bytes)`);
