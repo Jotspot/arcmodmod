@@ -1,8 +1,18 @@
 // Which builds may go into the everyday ArcMod or a release without more testing.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { arcmodSources } from "./build-arcmod";
 import { engineRelease } from "./fetch-engine";
-import { liveTestVerdict } from "./live/results";
+import { liveTestVerdict, lockedPackages } from "./live/results";
+
+// Tag discovery must distinguish an untagged development build from a failed Git command.
+export const distributionTag = (root: string): string => {
+  const tags = Bun.spawnSync(["git", "-C", root, "tag", "--points-at", "HEAD", "--list", "v[0-9]*"], { stderr: "pipe" });
+  if (!tags.success) throw new Error("cannot verify the release tag in this checkout");
+  const tag = tags.stdout.toString().trim();
+  if (tag.includes("\n")) throw new Error("more than one release tag points at this commit");
+  return tag;
+};
 
 // Files with a fixed name that end up in the app, or decide what does.
 export const namedAppFiles = [
@@ -10,20 +20,25 @@ export const namedAppFiles = [
   // "Import from Arc…", which is an app of its own inside ArcMod.
   "tools/build-import-app.ts", "tools/import-arc-data.ts", "tools/arc-sidebar.ts", "tools/agent-session.ts", "tools/import-browser-data.ts", "tools/clone-installed.ts",
   "tools/agents-files.ts", "agents/index.html", "tools/swift-object.ts", "mods/local/BoostStore.swift", "mods/local/EaselStore.swift", "mods/local/LocalLibrary.swift",
+  // The arcmod command, a program of its own inside ArcMod, and what it runs in pages. What main.ts imports comes with it.
+  "tools/build-arcmod.ts", "tools/playwright-parts.ts", "tools/page-kit.js", "tools/arcmod-native/main.ts", "tools/arcmod-native/system.c", "tools/arcmod-native/ffi.json", "tools/arcmod-native/parts.d.ts",
+  "skills/arcmod/SKILL.md", "bun.lock",
   "resources/local-service-policy.json", "resources/local-shortcut-policy.json", "resources/ArcModIcon.png", "site/install.sh",
 ] as const;
 
 // Everything of ArcMod's own that ends up in the app. Not the engine, which has its own ID and SHA-256.
 export const appFiles = (root: string): readonly string[] => {
   const named = (folder: string, pattern: RegExp): readonly string[] => readdirSync(join(root, folder)).filter((file) => pattern.test(file)).map((file) => join(folder, file));
-  return [...namedAppFiles, ...named("tools", /^[a-z-]+-bridge\.ts$/), ...named("mods/import", /\.swift$/),
+  return [...new Set([...namedAppFiles, ...arcmodSources(root), ...named("tools", /^[a-z-]+-bridge\.ts$/), ...named("mods/import", /\.swift$/),
     ...["agents", "agents/arc", "agents/host", "agents/page", "agents/providers", "agents/window", "agents/styles"].flatMap((folder) => named(folder, /\.(mjs|css)$/)),
-    ...["mods/hello", "mods/local"].flatMap((folder) => named(folder, /(?<!\.test)\.[mh]$/))].toSorted();
+    ...["mods/hello", "mods/local"].flatMap((folder) => named(folder, /(?<!\.test)\.[mh]$/))])].toSorted();
 };
 
+// Of the packages, only those that something in the app is made from or with.
+const packages = (root: string): string => lockedPackages(root, ["playwright-core", "@scriptc/"]);
 export const appChanges = (root: string): string => {
   const hash = new Bun.CryptoHasher("sha256");
-  appFiles(root).forEach((file) => { hash.update(`${file}\n`).update(readFileSync(join(root, file))); });
+  appFiles(root).forEach((file) => { hash.update(`${file}\n`).update(file === "bun.lock" ? packages(root) : readFileSync(join(root, file))); });
   return hash.digest("hex").slice(0, 16);
 };
 
@@ -51,8 +66,9 @@ type Build = {
 // about the two together.
 export const buildRefusal = (build: Build): string | undefined => {
   const release = build.release ?? engineRelease;
+  if (build.dist && build.untested) return "--untested cannot be used for distribution";
   if (build.untested || (!build.dist && build.installed.engine === build.engine.id && build.installed.app === build.app)) return undefined;
-  const verdict = liveTestVerdict(build.engine.id, build.app, build.results);
+  const verdict = liveTestVerdict(build.engine.id, build.app, build.results, build.dist);
   if (verdict === undefined || (build.engine.pinned && testedTogether(release, build.app) && !build.dist && !verdict.failed)) return undefined;
   const version = release.tag.split("@")[0] ?? release.tag;
   const reason = !build.engine.pinned || build.dist || verdict.failed ? []
@@ -63,6 +79,6 @@ export const buildRefusal = (build: Build): string | undefined => {
     `${verdict.why}.`,
     ...reason,
     `To test this one: bun tools/build-mod.ts --validation --engine ${build.engine.pinned ? "release" : build.engine.path}, then bun run test:live, then build again.`,
-    "To install it untested: add --untested.",
+    ...(build.dist ? [] : ["To install it untested: add --untested."]),
   ].join("\n");
 };

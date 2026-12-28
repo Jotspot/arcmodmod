@@ -9,13 +9,17 @@ static void Require(BOOL condition, const char *what) {
 
 // Stands in for the engine's tab and profile. An incognito one, so WebKit saves nothing.
 @interface TestTab : NSObject
+@property(nonatomic, strong) NSURL *address;
 @end
 @implementation TestTab
 - (id)arcmodBrowserContext { return self; }
 - (id)id { return self; }
 - (BOOL)isIncognito { return YES; }
 - (NSString *)arcmodProfileInstance { return @"test"; }
+- (NSURL *)url { return self.address; }
+- (id)navigationController { return nil; }
 @end
+static id NoReload(__unused id self, __unused SEL _cmd) { return nil; }
 
 @interface TestCookie : NSObject
 @property(nonatomic) double arcmodCreationDate;
@@ -139,68 +143,73 @@ int main(void) {
 		// What a first launch decides, given the choices made before it.
 		BOOL (^firstLaunch)(NSArray *, BOOL) = ^(NSArray *sites, BOOL safariOff) {
 			[defaults removeObjectForKey:ArcModFairPlayKey];
-			[defaults setObject:sites forKey:ArcModSafariStreamingSitesKey];
+			[defaults setObject:sites forKey:@"ArcModSafariStreamingSites"];
 			[defaults setBool:safariOff forKey:ArcModChromiumStreamingKey];
 			ArcModSettleFairPlay();
 			return ArcModFairPlayOn();
 		};
 		Require(firstLaunch(nil, NO), "Netflix and Spotify have to play in the tab unless someone chose otherwise");
 		Require(firstLaunch(@[@"netflix.com", @"spotify.com", @"example.com"], NO), "adding a site isn't a choice against it");
-		Require(firstLaunch(@[@"spotify.com"], NO) && firstLaunch(nil, YES), "WebKit's list and switch mustn't change it");
-		NSURL *film = [NSURL URLWithString:@"https://www.netflix.com/watch/1"], *other = [NSURL URLWithString:@"https://example.com/"];
-		[defaults removeObjectForKey:kKeptSitesKey];
-		for (NSNumber *off in @[@NO, @YES]) {
-			firstLaunch(nil, off.boolValue);
-			Require(!ArcModProtectedInWebKit(film), "Chromium was picked");
-			[defaults setBool:NO forKey:ArcModFairPlayKey];
-			Require(ArcModProtectedInWebKit(film) && !ArcModProtectedInWebKit(other), "WebKit was picked, whatever its switch for other sites says");
-			Require(ArcModPlaysInSafari([TestTab new], film) && !ArcModPlaysInSafari([TestTab new], other), "the wrong sites open in WebKit");
-		}
-		[defaults setObject:@[@"netflix.com"] forKey:kKeptSitesKey];
-		Require(!ArcModProtectedInWebKit(film), "a site put back in Chromium by hand has to stay there");
-		[defaults removeObjectForKey:kKeptSitesKey];
+		Require(!firstLaunch(@[@"spotify.com"], NO), "someone who took Netflix off the list would get it anyway");
+		[defaults removeObjectForKey:@"ArcModSafariStreamingSites"];
+		ArcModSettleFairPlay();
+		Require(!ArcModFairPlayOn(), "putting a site back mustn't turn it on");
+		Require(!firstLaunch(nil, YES), "someone who had switched off Safari's engine would get it anyway");
 		Require(firstLaunch(nil, NO), "a new install has to start with it on");
 		[defaults setBool:YES forKey:ArcModChromiumStreamingKey];
-		[defaults setObject:@[] forKey:ArcModSafariStreamingSitesKey];
+		[defaults setObject:@[] forKey:@"ArcModSafariStreamingSites"];
 		ArcModSettleFairPlay();
 		Require(ArcModFairPlayOn(), "a later change to Safari's engine turned it off");
 		[defaults setBool:NO forKey:ArcModFairPlayKey];
 		ArcModSettleFairPlay();
 		Require(!ArcModFairPlayOn(), "the switch can't turn it off");
-		for (NSString *key in @[ArcModFairPlayKey, ArcModChromiumStreamingKey, ArcModSafariStreamingSitesKey]) [defaults removeObjectForKey:key];
+		for (NSString *key in @[ArcModFairPlayKey, ArcModChromiumStreamingKey, @"ArcModSafariStreamingSites"]) [defaults removeObjectForKey:key];
 		puts("Safari streaming: Netflix and Spotify play in the tab unless someone chose otherwise.");
 
-		// The DRM sites that came later join a list from before them, once.
-		void (^settle)(NSArray *, NSArray *, NSArray *) = ^(NSArray *sites, NSArray *kept, NSArray *plays) {
-			[defaults removeObjectForKey:kFirstSitesAddedKey];
-			[defaults setObject:sites forKey:ArcModSafariStreamingSitesKey];
-			[defaults setObject:kept forKey:kKeptSitesKey];
-			[defaults setObject:plays forKey:kPlayedServicesKey];
+		// What Arc Mod Mod adds to the records, once. Each case starts from what an earlier version left.
+		NSArray *keys = @[@"ArcModStreamingServices", @"ArcModStreamingServicesOldLists", @"ArcModSafariStreamingSites", @"ArcModChromiumStreamingSites", @"ArcModChromiumPlaysServices", kChosenSitesKey, kFirstServicesKey];
+		ArcModStreamingLayers *(^begin)(NSDictionary *) = ^(NSDictionary *left) {
+			for (NSString *key in keys) [defaults removeObjectForKey:key];
+			[left enumerateKeysAndObjectsUsingBlock:^(NSString *key, id value, __unused BOOL *stop) { [defaults setObject:value forKey:key]; }];
+			[ArcModLayers() performSelector:@selector(takeOver)];
 			ArcModSettleFairPlay();
+			return ArcModLayers();
 		};
-		settle(nil, nil, nil);
-		Require([ArcModSafariStreamingSites() isEqual:ArcModFirstSites()] && ![defaults objectForKey:ArcModSafariStreamingSitesKey], "a new install starts with all of them");
-		settle(@[@"netflix.com", @"spotify.com", @"example.com"], @[@"hulu.com"], @[@"disneyplus.com"]);
-		NSArray *joined = ArcModSafariStreamingSites();
-		Require([joined containsObject:@"example.com"] && [joined containsObject:@"tv.apple.com"], "a saved list has to keep its sites and get the new ones");
-		Require(![joined containsObject:@"hulu.com"] && ![joined containsObject:@"disneyplus.com"], "a site taken off by hand, or that plays in Chromium, was moved");
-		ArcModSetSafariStreamingSites(@"netflix.com");
+		ArcModLayer (^starts)(NSString *) = ^(NSString *site) { return [ArcModLayers() stateOf:site fairPlay:[@[@"netflix.com", @"spotify.com"] containsObject:site] safari:YES].layer; };
+		begin(@{});
+		Require(starts(@"disneyplus.com") == ArcModLayerSafari && starts(@"netflix.com") == ArcModLayerFairPlay && starts(@"max.com") == ArcModLayerTab, "a new install starts its services in the wrong place");
+		begin(@{kChosenSitesKey: @[@"netflix.com", @"example.com"], @"ArcModSafariStreamingSites": @[@"netflix.com", @"spotify.com", @"example.com"]});
+		Require(starts(@"netflix.com") == ArcModLayerSafari && starts(@"example.com") == ArcModLayerSafari && starts(@"spotify.com") == ArcModLayerFairPlay && ![defaults objectForKey:kChosenSitesKey], "what someone swapped to WebKit by hand was lost");
+		begin(@{@"ArcModSafariStreamingSites": @[@"netflix.com", @"spotify.com"], @"ArcModChromiumStreamingSites": @[@"hulu.com"], @"ArcModChromiumPlaysServices": @[@"disneyplus.com"]});
+		Require(starts(@"hulu.com") == ArcModLayerTab && starts(@"disneyplus.com") == ArcModLayerTab && starts(@"tv.apple.com") == ArcModLayerSafari, "a service that was kept, or plays, in Chromium was moved");
+		ArcModResetStreaming();
 		ArcModSettleFairPlay();
-		Require([ArcModSafariStreamingSites() isEqual:@[@"netflix.com"]], "sites taken off later came back");
-		settle(@[@"netflix.com"], nil, nil);
-		Require(![ArcModSafariStreamingSites() containsObject:@"spotify.com"] && [ArcModKeptSites() containsObject:@"spotify.com"], "a list from before v0.2.4 without Spotify got it back");
-		settle(nil, nil, @[@"hulu.com"]);
-		Require(![ArcModSafariStreamingSites() containsObject:@"hulu.com"] && [ArcModSafariStreamingSites() containsObject:@"netflix.com"], "Hulu plays in Chromium here, and was moved");
-		settle(nil, nil, nil);
-		NSURL *hulu = [NSURL URLWithString:@"https://www.hulu.com/watch/1"], *max = [NSURL URLWithString:@"https://play.max.com/"];
-		Require(ArcModPlaysInSafari([TestTab new], hulu) && !ArcModPlaysInSafari([TestTab new], max), "the wrong DRM sites open in WebKit");
-		for (NSString *key in @[kFirstSitesAddedKey, ArcModSafariStreamingSitesKey, kKeptSitesKey, kPlayedServicesKey, ArcModFairPlayKey]) [defaults removeObjectForKey:key];
-		puts("Safari streaming: the later DRM sites join the list once, except where they already play.");
+		Require(starts(@"tv.apple.com") == ArcModLayerTab, "Reset has to count at the next launch too");
+		for (NSString *key in keys) [defaults removeObjectForKey:key];
+		puts("Safari streaming: known services start in WebKit, once, and earlier choices are kept.");
+
+		// A site that moved in an incognito window has moved with all of its pages.
+		TestTab *incognito = [TestTab new];
+		NSURL *(^page)(NSString *) = ^(NSString *host) { return [NSURL URLWithString:[NSString stringWithFormat:@"https://%@/", host]]; };
+		NSMutableDictionary *movedSites = ArcModIncognitoSessionOf(incognito, incognito).layers;
+		movedSites[@"example.com"] = @(ArcModLayerSafari);
+		Require(ArcModLayerOf(incognito, page(@"example.com")) == ArcModLayerSafari && ArcModLayerOf(incognito, page(@"watch.example.com")) == ArcModLayerSafari, "in an incognito window, a site that moved leaves its other pages behind");
+		Require(ArcModLayerOf(incognito, page(@"notexample.com")) == ArcModLayerTab && ArcModLayerOf(incognito, page(@"example.com.example.org")) == ArcModLayerTab, "another site moved along");
+		movedSites[@"watch.example.com"] = @(ArcModLayerTab);
+		Require(ArcModLayerOf(incognito, page(@"watch.example.com")) == ArcModLayerTab, "the closest name has to count");
+		originalReload = NoReload;
+		incognito.address = page(@"watch.example.com");
+		ArcModTryAgain(incognito);
+		Require(movedSites.count == 0, "Try Again on one of the site's pages doesn't start over");
+		puts("Safari streaming: in an incognito window, a site moves with all of its pages.");
 
 		NSSet *had = [NSSet setWithArray:@[@[@".netflix.com", @"/", @"id", @1], @[@".netflix.com", @"/", @"seen", @2], @[@"spotify.com", WKWebsiteDataTypeLocalStorage]]];
 		NSSet *has = [NSSet setWithArray:@[@[@".netflix.com", @"/", @"id", @9], @[@".netflix.com", @"/", @"seen", @2], @[@"spotify.com", WKWebsiteDataTypeLocalStorage]]];
-		Require([ArcModSitesThatLost(had, has) isEqual:[NSSet setWithObject:@".netflix.com"]], "a page whose site lost nothing starts over, or a cookie that the page set again at once isn't noticed");
-		Require(ArcModSitesThatLost(had, had).count == 0 && ArcModSitesThatLost(had, NSSet.set).count == 2, "the wrong sites lost something");
+		NSDate *later = NSDate.distantFuture;
+		Require([ArcModSitesThatLost(had, has, later) isEqual:[NSSet setWithObject:@".netflix.com"]], "a page whose site lost nothing starts over, or a cookie that the page set again at once isn't noticed");
+		Require(ArcModSitesThatLost(had, had, later).count == 0 && ArcModSitesThatLost(had, NSSet.set, later).count == 2, "the wrong sites lost something");
+		Require([ArcModSitesThatLost(had, had, [NSDate dateWithTimeIntervalSinceReferenceDate:1.5]) isEqual:[NSSet setWithObject:@".netflix.com"]], "a cookie that the page set again within the same second isn't noticed");
+		Require(ArcModSitesThatLost(had, had, [NSDate dateWithTimeIntervalSinceReferenceDate:2.5]).count == 0, "a page whose cookies are all older starts over");
 
 		TestTab *moved = [TestTab new];
 		ArcModStreamView *stopped = [[ArcModStreamView alloc] initWithContents:moved frame:NSMakeRect(0, 0, 100, 100)];

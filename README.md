@@ -122,7 +122,7 @@ Ours says Ancient Spy. We don’t know why either.
 
 <img src="art/shots/settings.webp" width="100%" alt="The ArcMod tab in Settings, with a purple banner covered in tools and switches for the sidebar badge, the menu, the app icon and the app’s name.">
 
-Extension icons were being drawn a bit too small, so we fixed that. The site settings menu now scrolls when it’s taller than your screen. You can use any picture as the app icon, and import from Dia, Zen, Helium and Yab as well as the usual browsers. If Gemini keeps opening with the wrong Google account, Settings → Links has a button for that, app by app. Arc’s old help links go to the Internet Archive’s copies, since the pages themselves stopped working here. If you switch windows while a video is playing, it follows you in a little window. Netflix and Spotify play through Safari’s engine, which was ArcMod’s work; we added a menu item that moves any other site over too.
+Extension icons were being drawn a bit too small, so we fixed that. The site settings menu now scrolls when it’s taller than your screen. You can use any picture as the app icon, and import from Dia, Zen, Helium and Yab as well as the usual browsers. If Gemini keeps opening with the wrong Google account, Settings → Links has a button for that, app by app. Arc’s old help links go to the Internet Archive’s copies, since the pages themselves stopped working here. If you switch windows while a video is playing, it follows you in a little window. Netflix and Spotify can play in a normal tab or through Safari’s engine, which was ArcMod’s work, and you can choose for each of them in Settings → ArcMod; we added a menu item that moves any other site over too.
 
 ## Things you might ask
 

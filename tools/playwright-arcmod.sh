@@ -17,5 +17,6 @@ temporary=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)
 # The unit tests have a home folder of their own.
 [ "$1" = "--validation" ] && [ -n "$ARCMOD_TEST_HOME" ] && home=$ARCMOD_TEST_HOME
 cd "$repo" || exit 1
-exec /usr/bin/env -i HOME="$home" TMPDIR="$temporary" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+# Codex runs several conversations in one process. This number tells them apart.
+exec /usr/bin/env -i HOME="$home" TMPDIR="$temporary" PATH=/usr/bin:/bin:/usr/sbin:/sbin CODEX_THREAD_ID="$CODEX_THREAD_ID" \
   "$bun" --config=/dev/null --no-env-file "--tsconfig-override=$repo/tsconfig.json" "$repo/tools/playwright-arcmod.ts" "--project=$project" "$@"

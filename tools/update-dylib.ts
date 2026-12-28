@@ -64,7 +64,8 @@ run([
   join(root, "mods/local/ServicePolicy.m"),
   join(root, "mods/local/ShortcutPolicy.m"),
   join(root, "mods/local/TidyTabs.m"),
-  join(root, "mods/local/SafariStreaming.m"),
+  join(root, "mods/local/SafariStreaming.m"), join(root, "mods/local/StreamingLayers.m"), join(root, "mods/local/CommandLinks.m"),
+  join(root, "mods/local/ArcSidebar.m"), join(root, "mods/local/BrowserActions.m"),
   join(root, "mods/local/ExtensionIconFix.m"), join(root, "mods/local/CommandBarAI.m"), join(root, "mods/local/MaxPane.m"), join(root, "mods/local/MemberCard.m"), join(root, "mods/local/CardShare.m"), join(root, "mods/local/NamePage.m"), join(root, "mods/local/SiteMenuScroll.m"), join(root, "mods/local/InstantLinks.m"), join(root, "mods/local/InstantOpenRow.m"), join(root, "mods/local/BrowseForMe.m"), join(root, "mods/local/LiveCalendar.m"), join(root, "mods/local/CalendarColors.m"), join(root, "mods/local/AskPage.m"), join(root, "mods/local/PageText.m"), join(root, "mods/local/HoverPages.m"), join(root, "mods/local/HoverShift.m"), join(root, "mods/local/AgentTools.m"), join(root, "mods/local/WarmAgent.m"), join(root, "mods/local/BrowserImport.m"), join(root, "mods/local/CustomIcon.m"), join(root, "mods/local/Onboarding.m"), join(root, "mods/local/Curtain.m"), join(root, "mods/local/ReleaseSource.m"), join(root, "mods/local/AutoPicture.m"), join(root, "mods/local/ClipImage.m"), join(root, "mods/local/UpdateCard.m"), join(root, "mods/local/LowData.m"), join(root, "mods/local/AddressNote.m"), join(root, "mods/local/Reader.m"), join(root, "mods/local/AddressRoutes.m"), join(root, "mods/local/Agents.m"), join(root, "mods/local/AgentProcesses.m"), join(root, "mods/local/AgentSidebar.m"), join(root, "mods/local/ThemeRoom.m"), join(root, "mods/local/Boosts.m"), join(root, "mods/local/GiftArc.m"), join(root, "mods/local/Notes.m"), join(root, "mods/local/Easels.m"),
   ...swiftObject(root),
 ]);
@@ -126,7 +127,7 @@ for (const bundle of oldIcons) {
 
 // The import window is a small app of its own. It takes a few seconds to build, so only when it's older than its source, or to share.
 const importer = join(importApp, "Contents/MacOS/arc-importer");
-const importSources = ["mods/import/ImportWindow.swift", "tools/build-import-app.ts", "tools/import-arc-data.ts", "tools/import-browser-data.ts", "tools/arc-sidebar.ts", "tools/arc-source.ts"];
+const importSources = ["mods/import/ImportWindow.swift", "tools/build-import-app.ts", "tools/import-arc-data.ts", "tools/import-browser-data.ts", "tools/arc-sidebar.ts", "tools/arc-source.ts", "tools/running-browser.ts"];
 const newImport = existsSync(importer) && (release !== undefined || importSources.some((source) => statSync(join(root, source)).mtimeMs > statSync(importer).mtimeMs));
 if (newImport) {
   console.log("==> Building the import window...");

@@ -4,10 +4,13 @@
 
 #import <AppKit/AppKit.h>
 #import <CoreServices/CoreServices.h>
+#import <Security/SecBase.h>
+#import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <sys/xattr.h>
 #import <libproc.h>
+#import <pwd.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import "../local/Log.h"
@@ -18,6 +21,7 @@
 #import "../local/Reader.h"
 #import "../local/AddressRoutes.h"
 #import "../local/Agents.h"
+#import "../local/CommandLinks.h"
 #import "../local/Launch.h"
 #import "../local/ServicePolicy.h"
 #import "../local/ShortcutPolicy.h"
@@ -37,6 +41,8 @@
 #import "../local/MaxPane.h"
 #import "../local/MemberCard.h"
 #import "../local/SiteMenuScroll.h"
+#import "../local/ArcSidebar.h"
+#import "../local/BrowserActions.h"
 #import "../local/SafariStreaming.h"
 #import "../local/BrowserImport.h"
 #import "../local/CustomIcon.h"
@@ -177,6 +183,9 @@ static NSString *const ArcModHideSidebarMarkerKey = @"ArcModHideSidebarMarker";
 static NSString *const ArcModHideIconBadgeKey = @"ArcModHideIconBadge";
 static NSString *const ArcModAppNameKey = @"ArcModAppName";
 static NSString *const ArcModLittleArcPerLinkKey = @"ArcModLittleArcPerLink";
+static NSString *const ArcModAgentToolsKey = @"ArcModAgentToolsEnabled";
+static NSString *const ArcModCommandKey = @"ArcModCommand";
+static NSString *const ArcModShellFoldersKey = @"ArcModShellFolders"; // where the shell looks for commands, when last asked
 static NSString *const ArcModAppleScriptJavaScriptKey = @"ArcModAppleScriptJavaScript";
 
 // Off unless someone turns it on in Settings: it looked out of place in a fresh install. Agent tools find an agent
@@ -287,17 +296,292 @@ static BOOL ArcModApplyAppName(void) {
 	return !failed;
 }
 
-// One Little Arc (the default): every link reuses the open Little Arc. Off: Arc's own behavior, which reuses one
-// only for the same site. The patched decision in Arc reads ARCMOD_LITTLE_ARC_PER_LINK (tools/little-arc-bridge.ts);
-// it's set and read on the main thread.
+// One Little Arc (the default): a link replaces the page in Little Arc. Off: Arc's own behavior, a Little Arc for each
+// link. Agent builds have their own windows and never close an agent's page, so they keep Arc's too.
 static BOOL ArcModOneLittleArc(void) {
 	id saved = [NSUserDefaults.standardUserDefaults objectForKey:ArcModLittleArcPerLinkKey]; // off until it's turned on, as in Arc
 	return saved && ![saved boolValue];
 }
 
-static void ArcModApplyLittleArcSetting(void) {
-	if (ArcModOneLittleArc()) unsetenv("ARCMOD_LITTLE_ARC_PER_LINK");
-	else setenv("ARCMOD_LITTLE_ARC_PER_LINK", "1", 1);
+// Called from Arc's patched code (tools/little-arc-bridge.ts), on the main thread, for each open Little Arc when a link
+// or New Little Arc needs one: 0 = not this window, 1 = this window, 2 = decide as Arc does.
+//
+// Links and files opened together must not replace each other: Arc handles them one after another, so a Little Arc that
+// opened since the first of them is left alone. A link belongs with the one before it if it comes within a second.
+__attribute__((visibility("default"), used)) long ArcModLittleArcForRequest(const void *sessionType, const uint8_t *windowEntryPoint,
+	const void *entryPointType, const void *requestEntryPoint);
+__attribute__((visibility("default"), used)) long ArcModLittleArcReplaces(void);
+__attribute__((visibility("default"), used)) void ArcModLittleArcCloses(int64_t *effects, uint8_t *elements, size_t stride, const uint64_t *windowID);
+__attribute__((visibility("default"), used)) NSRect ArcModLittleArcFrame(NSWindow *window, NSRect frame);
+static BOOL gLittleArcReplaces, gLittleArcCloses;
+static CFAbsoluteTime gLittleArcAsked; // when the Little Arc that said yes was opened
+static CFAbsoluteTime gLastLittleArcLink, gFirstLittleArcLink;
+static NSMutableSet<NSNumber *> *gReplacedLittleArcs; // when each was opened
+static NSMapTable<NSNumber *, NSWindow *> *gLittleArcWindows; // by when it was opened, once known
+// For the Little Arcs that the last links open: when Arc last asked, and whose place the first of them takes. Of links
+// that come together Arc asks about each before it places any.
+static CFAbsoluteTime gLittleArcPlacing;
+static NSWindow *__weak gLittleArcReplaced;
+static NSRect gLittleArcReplacedFrame;
+static NSMapTable<NSWindow *, NSValue *> *gLittleArcPlaces; // where each goes, for one that isn't there yet
+static BOOL ArcModLittleArcHasSomethingToLose(NSWindow *window);
+
+// Which case of LittleBrowserEntryPoint this is, or -1 if Swift can't be asked.
+static int ArcModLittleArcEntryPoint(const void *entryPoint, const void *type) {
+	static unsigned (*enumCase)(const void *, const void *);
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ enumCase = (unsigned (*)(const void *, const void *))dlsym(RTLD_DEFAULT, "swift_getEnumCaseMultiPayload"); });
+	return enumCase ? (int)enumCase(entryPoint, type) : -1;
+}
+
+long ArcModLittleArcForRequest(const void *sessionType, const uint8_t *windowEntryPoint, const void *entryPointType, const void *requestEntryPoint) {
+	gLittleArcReplaces = NO;
+	int entryPoint = ArcModLittleArcEntryPoint(requestEntryPoint, entryPointType);
+	if (entryPoint > 2) gLittleArcPlacing = 0;
+	if (entryPoint < 0 || ArcModAgentSession().length || !ArcModOneLittleArc()) return 2;
+	// LittleBrowserEntryPoint: 0-2 carry a link (from a page, another app, a floating window); 3-6 are New Little Arc
+	// (menu, menu bar, shortcut, sidebar), 7 a site's popup, 8 a dragged tab. Only a link takes a place, and only from a
+	// link: a Little Arc that someone opened to type in is left to them.
+	if (entryPoint > 2) return 2;
+	CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+	gLittleArcPlacing = now;
+	// Arc asks each window in turn, so these are of the same link.
+	if (now - gLastLittleArcLink > 1) gFirstLittleArcLink = now - 1;
+	gLastLittleArcLink = now;
+	int openedBy = ArcModLittleArcEntryPoint(windowEntryPoint, entryPointType);
+	if (openedBy < 0 || openedBy > 2) return 0;
+	// A link on the page in Little Arc must not close the page it's on.
+	if (entryPoint == 0 && [NSStringFromClass(NSApp.keyWindow.class) isEqualToString:@"Arc.LittleBrowserWindow"]) return 0;
+	// LittleBrowserSession's field offsets are in its type's metadata: entryPoint at 0x14, startTime (a Date) at 0x1c.
+	const uint8_t *session = windowEntryPoint - *(const int32_t *)((const uint8_t *)sessionType + 0x14);
+	CFAbsoluteTime opened = *(const double *)(session + *(const int32_t *)((const uint8_t *)sessionType + 0x1c));
+	// One that a link already took the place of: still closing, or kept because the person chose to stay on its page.
+	if (opened >= gFirstLittleArcLink || [gReplacedLittleArcs containsObject:@(opened)]) return 0;
+	// Its window isn't known before the first yes, so ArcModLittleArcCloses looks again. After that, a page that has
+	// something to lose doesn't stand in the way of another Little Arc whose place can be taken.
+	NSWindow *window = [gLittleArcWindows objectForKey:@(opened)];
+	if (window && ArcModLittleArcHasSomethingToLose(window)) return 0;
+	gLittleArcAsked = opened;
+	return gLittleArcReplaces = YES;
+}
+
+// Asked right after a window said yes: 1 = open a Little Arc for the link and close this one, 0 = add the link to it.
+long ArcModLittleArcReplaces(void) {
+	gLittleArcCloses = gLittleArcReplaces;
+	gLittleArcReplaces = NO;
+	return gLittleArcCloses;
+}
+
+// The Little Arc with this ID, a Swift String that is also the NSWindow's identifier. Only the layout of a string of
+// Swift's own is read here; Arc's IDs are that.
+static NSWindow *ArcModLittleArcWindow(const uint64_t *windowID) {
+	uint64_t length = windowID[0] & 0xffffffffffff, object = windowID[1];
+	if (object >> 60 & 7 || length == 0 || length > 200) return nil;
+	const void *text = (const uint8_t *)(object & 0x0fffffffffffffff) + 32;
+	NSString *identifier = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
+	for (NSWindow *window in NSApp.windows)
+		if ([NSStringFromClass(window.class) isEqualToString:@"Arc.LittleBrowserWindow"] && [window.identifier isEqualToString:identifier]) return window;
+	return nil;
+}
+
+// Whether closing this window can lose something: text typed on a page, a call, a shared screen, a running download. Only
+// the engine knows (notes/local-mode.md says what the method returns). Without an answer, yes. It can't see into
+// Safari's engine, which plays over some pages, so such a page stays. So does a window with a question open on it.
+static BOOL ArcModLittleArcHasSomethingToLose(NSWindow *window) {
+	if (window.attachedSheet || ArcModPlaysInSafarisEngine(window)) return YES;
+	Class contents = NSClassFromString(@"ArcWebContents");
+	SEL reasons = NSSelectorFromString(@"arcmodReasonsToKeepPagesInWindow:");
+	if (!window || ![contents respondsToSelector:reasons]) return YES;
+	NSNumber *found = ((NSNumber *(*)(id, SEL, NSWindow *))objc_msgSend)(contents, reasons, window);
+	return ![found isKindOfClass:NSNumber.class] || found.unsignedLongValue != 0;
+}
+
+// While a Little Arc opens, its window covers the screen. Then this is where it will go.
+static NSRect ArcModLittleArcPlace(NSWindow *window) {
+	NSValue *place = NSEqualRects(window.frame, window.screen.frame) ? [gLittleArcPlaces objectForKey:window] : nil;
+	return place ? place.rectValue : window.frame;
+}
+
+static NSScreen *ArcModScreenOf(NSRect frame) {
+	for (NSScreen *screen in NSScreen.screens) if (NSPointInRect(NSMakePoint(NSMidX(frame), NSMidY(frame)), screen.frame)) return screen;
+	return nil;
+}
+
+// Arc is about to do two things: close the old Little Arc, and open the new one. If the old one's page could lose
+// something, only the second stays. `effects` is Arc's own new array of the two; Arc destroys both elements afterwards,
+// so the first goes to the end, past the count.
+void ArcModLittleArcCloses(int64_t *effects, uint8_t *elements, size_t stride, const uint64_t *windowID) {
+	if (!gLittleArcCloses) return; // Arc's own, for a link in another profile
+	gLittleArcCloses = NO;
+	NSWindow *window = ArcModLittleArcWindow(windowID);
+	NSNumber *opened = @(gLittleArcAsked);
+	if (window) [gLittleArcWindows = gLittleArcWindows ?: [NSMapTable strongToWeakObjectsMapTable] setObject:window forKey:opened];
+	if (ArcModLittleArcHasSomethingToLose(window) && effects[2] == 2) {
+		NSMutableData *first = [NSMutableData dataWithBytes:elements length:stride];
+		memcpy(elements, elements + stride, stride);
+		memcpy(elements + stride, first.bytes, stride);
+		effects[2] = 1;
+		return;
+	}
+	[gReplacedLittleArcs = gReplacedLittleArcs ?: [NSMutableSet set] addObject:opened];
+	if (window.styleMask & NSWindowStyleMaskFullScreen) return;
+	gLittleArcReplaced = window;
+	gLittleArcReplacedFrame = window ? ArcModLittleArcPlace(window) : NSZeroRect;
+}
+
+// Where a new Little Arc goes. `frame` is Arc's answer: around the pointer, or 30 points right and down from another one.
+// A link that takes a page's place gets that window's place, unless its page is still there and asking to stay. Links
+// that come together need help: Arc gives each window its place later, so when it asks for the next one, the one before
+// is still as big as the screen, and they would end up on top of each other. All of it stays on the screen Arc chose,
+// because the window already covers that one.
+NSRect ArcModLittleArcFrame(NSWindow *window, NSRect frame) {
+	if (!gLittleArcPlaces) gLittleArcPlaces = [NSMapTable weakToStrongObjectsMapTable];
+	// Only for a link, and only right after Arc asked for its window: pop-ups and New Little Arc go where Arc puts them.
+	BOOL forLink = CFAbsoluteTimeGetCurrent() - gLittleArcPlacing < 3 && !ArcModAgentSession().length && ArcModOneLittleArc();
+	NSWindow *replaced = gLittleArcReplaced;
+	NSRect place = gLittleArcReplacedFrame;
+	gLittleArcReplaced = nil;
+	gLittleArcReplacedFrame = NSZeroRect;
+	NSScreen *screen = ArcModScreenOf(frame);
+	NSMutableArray<NSValue *> *places = [NSMutableArray array];
+	for (NSWindow *one in forLink ? NSApp.windows : @[]) {
+		if (one == window || !one.isVisible || ![NSStringFromClass(one.class) isEqualToString:@"Arc.LittleBrowserWindow"]) continue;
+		NSRect there = ArcModLittleArcPlace(one);
+		if (screen && [ArcModScreenOf(there) isEqual:screen]) [places addObject:[NSValue valueWithRect:there]];
+	}
+	if (forLink && screen && !NSIsEmptyRect(place) && [ArcModScreenOf(place) isEqual:screen] && !(replaced.isVisible && replaced.attachedSheet)) frame = place;
+	else if (places.count) {
+		NSRect next = places.lastObject.rectValue, area = NSInsetRect(screen.visibleFrame, 20, 20); // the margin Arc keeps
+		for (NSUInteger tries = 0; tries < 40; tries++) {
+			next = NSOffsetRect(next, 30, -30);
+			if (NSMaxX(next) > NSMaxX(area)) next.origin.x = NSMinX(area);
+			if (NSMinY(next) < NSMinY(area)) next.origin.y = NSMaxY(area) - next.size.height;
+			BOOL taken = NO;
+			for (NSValue *one in places) if (fabs(NSMinX(one.rectValue) - NSMinX(next)) < 15 && fabs(NSMaxY(one.rectValue) - NSMaxY(next)) < 15) taken = YES;
+			if (!taken) break;
+		}
+		frame = next;
+	}
+	[gLittleArcPlaces setObject:[NSValue valueWithRect:frame] forKey:window];
+	return frame;
+}
+
+// The arcmod command as a link in a folder of commands (mods/local/CommandLinks.m). Off until someone turns it on: it adds to
+// their Terminal and to their agents' skills, which only their own click may do.
+static BOOL ArcModCommandOn(void) { return [NSUserDefaults.standardUserDefaults boolForKey:ArcModCommandKey]; }
+static NSString *ArcModCommandProgram(void) { return [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Helpers/arcmod"]; }
+// The program needs macOS 14; ArcMod itself runs on 13.
+static BOOL ArcModCommandRuns(void) { if (@available(macOS 14, *)) return YES; return NO; }
+// Only the everyday ArcMod links its command and skill. A test build does the same in a folder that the test gives it.
+static NSString *ArcModLinksHome(void) {
+	if (ArcModIsEverydayBuild()) return NSHomeDirectory();
+	if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"company.thebrowser.Browser.mod.validation"]) return nil;
+	NSString *home = [NSUserDefaults.standardUserDefaults stringForKey:@"ArcModTestLinksHome"];
+	return home.isAbsolutePath && ![home.stringByStandardizingPath isEqualToString:NSHomeDirectory()] ? home : nil;
+}
+// Why this ArcMod puts no links anywhere, for Settings, or nil. Only one that stays where it is does: not on the disk
+// image, in the Trash, or in the place of macOS's choosing that a download can run from.
+static NSString *ArcModWhyNoLinks(void) {
+	NSString *path = NSBundle.mainBundle.bundlePath;
+	NSNumber *readOnly = nil;
+	[NSBundle.mainBundle.bundleURL getResourceValue:&readOnly forKey:NSURLVolumeIsReadOnlyKey error:NULL];
+	if (!ArcModCommandRuns()) return @"Needs macOS 14.";
+	if (!ArcModLinksHome()) return @"Only the everyday ArcMod puts this in place.";
+	BOOL stays = !readOnly.boolValue && ![path hasPrefix:@"/Volumes/"] && ![path containsString:@"/AppTranslocation/"] && ![path containsString:@"/.Trash/"];
+	return stays ? nil : @"Move ArcMod to Applications first.";
+}
+
+// The coding agents that get the skill, if they're on this Mac: one of the folders in `signs` says so. The skill goes to `place`, and `before`
+// is where people had put it. Codex shows its model only a skill's name and place, so the place says "direct browser use".
+// Other agents read that folder too.
+static NSArray<NSDictionary<NSString *, id> *> *ArcModSkillAgents(void) {
+	return @[@{@"key": @"ArcModSkillClaude", @"name": @"Claude Code", @"signs": @[@".claude"], @"place": @".claude/skills/arcmod"},
+		@{@"key": @"ArcModSkillCodex", @"name": @"Codex", @"signs": @[@".codex", @".agents"], @"place": @".agents/skills/direct-browser-use", @"before": @".codex/skills/arcmod", @"others": @"pi, Gemini CLI, Copilot"}];
+}
+static NSArray<NSString *> *ArcModSkillSigns(NSDictionary<NSString *, id> *agent, NSString *home) { return [home stringsByAppendingPaths:agent[@"signs"]]; }
+static BOOL ArcModSkillOn(NSString *key) {
+	id value = [NSUserDefaults.standardUserDefaults objectForKey:key];
+	return !value || [value boolValue];
+}
+
+static void ArcModRefreshSettingsPane(void);
+// For the settings pane, on the main thread.
+static ArcModCommandLinks gCommandLinks;
+static BOOL gCommandFailed;
+static NSDictionary<NSString *, NSNumber *> *gSkills = nil;
+
+static dispatch_queue_t ArcModLinksQueue(void) {
+	static dispatch_queue_t queue;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ queue = dispatch_queue_create("arcmod.command", DISPATCH_QUEUE_SERIAL_WITH_AUTORELEASE_POOL); });
+	return queue;
+}
+// On that queue: the command as it was last found, and what's then done with the skill. Without the command, the skill
+// would name one that doesn't exist. `switchedOff` is the key of a switch that was just turned off. What was off before
+// is left alone: the person can have put something of their own there since. A link that they made by hand only goes with
+// the skill's own switch.
+static ArcModCommandLinks gFoundLinks;
+static BOOL gFoundFailed;
+static void ArcModUpdateSkills(NSString *home, NSString *switchedOff) {
+	ArcModCommandLinks links = gFoundLinks;
+	BOOL failed = gFoundFailed;
+	NSMutableArray<NSString *> *current = [NSMutableArray new];
+	for (NSDictionary<NSString *, id> *agent in ArcModSkillAgents()) [current addObject:[home stringByAppendingPathComponent:agent[@"place"]]];
+	NSString *skill = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Resources/skills/arcmod"];
+	NSMutableDictionary<NSString *, NSNumber *> *skills = [NSMutableDictionary new];
+	for (NSDictionary<NSString *, id> *agent in ArcModSkillAgents()) {
+		NSArray<NSString *> *signs = ArcModSkillSigns(agent, home);
+		NSArray<NSString *> *old = agent[@"before"] ? ArcModOldPlaces(@[[home stringByAppendingPathComponent:agent[@"before"]]], current) : @[];
+		NSArray<NSString *> *places = [@[[home stringByAppendingPathComponent:agent[@"place"]]] arrayByAddingObjectsFromArray:old];
+		BOOL isOn = ArcModSkillOn(agent[@"key"]), isClicked = [switchedOff isEqualToString:agent[@"key"]];
+		if (isOn && ArcModCommandWorks(links)) {
+			skills[agent[@"key"]] = @(ArcModLinkSkill(skill, signs, places));
+			continue;
+		}
+		if (isClicked || (isOn && (ArcModCommandOn() || [switchedOff isEqualToString:ArcModCommandKey]))) ArcModUnlinkSkill(places, isClicked);
+		skills[agent[@"key"]] = @(ArcModRemovedSkill(skill, signs, places));
+	}
+	ArcModLog(@"arcmod command: %ld %@, skill: %@ %@", (long)links.state, links.place ?: @"", skills[@"ArcModSkillClaude"], skills[@"ArcModSkillCodex"]);
+	dispatch_async(dispatch_get_main_queue(), ^{
+		gCommandLinks = links;
+		gCommandFailed = failed;
+		gSkills = skills;
+		ArcModRefreshSettingsPane();
+	});
+}
+// Makes or removes the links, off the main thread: a shell's start files can take a while. `isClick`: not at a launch,
+// which leaves alone what's switched off. `ask` puts up macOS's own question for a password if there's no other way.
+static void ArcModUpdateCommand(BOOL isClick, BOOL ask) {
+	if (ArcModWhyNoLinks()) return;
+	NSString *home = ArcModLinksHome();
+	dispatch_async(ArcModLinksQueue(), ^{
+		struct passwd *account = getpwuid(getuid());
+		NSString *shell = account && account->pw_shell && account->pw_shell[0] ? @(account->pw_shell) : @"/bin/zsh";
+		NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+		NSString *program = ArcModCommandProgram();
+		NSArray<NSString *> *folders = ArcModIsEverydayBuild() ? ArcModCommandFolders() : @[[home stringByAppendingPathComponent:@".local/bin"]];
+		BOOL on = ArcModCommandOn();
+		__block BOOL asked = NO;
+		ArcModCommandLinks (^update)(void) = ^{
+			return ArcModUpdateLinks(on, isClick, program, folders, [defaults stringArrayForKey:ArcModShellFoldersKey], ^{
+				if (!asked) [defaults setObject:ArcModShellFolders(shell, home) forKey:ArcModShellFoldersKey];
+				asked = YES;
+				return [defaults stringArrayForKey:ArcModShellFoldersKey];
+			});
+		};
+		ArcModCommandLinks links = update();
+		NSString *script = ask && links.state == ArcModCommandNeedsPassword ? ArcModCommandScript(on, program, folders, [defaults stringArrayForKey:ArcModShellFoldersKey]) : nil;
+		NSString *error = nil;
+		if (script) {
+			error = ArcModAdministratorError(@"/usr/bin/osascript", ArcModAdministratorArguments(script,
+				on ? [NSString stringWithFormat:@"ArcMod wants to put the arcmod command in %@.", links.place] : @"ArcMod wants to remove the arcmod command."));
+			if (error) ArcModLog(@"arcmod command: the password didn't help: %@", error);
+			links = update();
+		}
+		gFoundLinks = links;
+		gFoundFailed = error != nil;
+		ArcModUpdateSkills(home, isClick && !on ? ArcModCommandKey : nil);
+	});
 }
 
 // AppleScript's execute javascript reads and changes your signed-in pages, so, as in Chrome, it's off until you turn it
@@ -309,7 +593,6 @@ static BOOL ArcModAppleScriptJavaScriptOn(void) {
 
 static void ArcModSetOneLittleArc(BOOL one) {
 	[NSUserDefaults.standardUserDefaults setBool:!one forKey:ArcModLittleArcPerLinkKey];
-	ArcModApplyLittleArcSetting();
 }
 
 // Setters shared by the ArcMod menu and Settings → ArcMod.
@@ -346,7 +629,6 @@ static void ArcModRename(NSString *name) {
 }
 
 static void ArcModOpenSettingsPane(void);
-static void ArcModRefreshSettingsPane(void);
 
 #pragma mark - UI proof
 
@@ -639,28 +921,6 @@ static void ArcModWatchLaunch(void) {
 		gLaunch.restored = YES;
 		ArcModLaunchChanged();
 	}];
-}
-
-static void ArcModConsolidateLittleWindows(NSWindow *preferred) {
-	// Agent bundles have their own sidebar and ordinary browser windows. Never
-	// apply the human's singleton Little Arc policy to an agent's navigation.
-	if (ArcModAgentSession().length || !ArcModOneLittleArc()) return;
-	if (![NSStringFromClass(preferred.class) isEqualToString:@"Arc.LittleBrowserWindow"]) return;
-	// A profile change uses Arc's native close-old/create-new path. Keep its chosen
-	// profile and new window; synchronously retire any previous Little Arc so there
-	// can be one, including when the native lifecycle close is still pending.
-	for (NSWindow *window in NSApp.windows) {
-		if (window != preferred && [NSStringFromClass(window.class) isEqualToString:@"Arc.LittleBrowserWindow"]) {
-			ArcModLog(@"single Little Arc: closing previous window after native profile replacement");
-			[window close];
-		}
-	}
-	if ([NSBundle.mainBundle.bundleIdentifier hasSuffix:@".validation"]) {
-		NSUInteger count = 0;
-		for (NSWindow *window in NSApp.windows)
-			if (window.isVisible && [NSStringFromClass(window.class) isEqualToString:@"Arc.LittleBrowserWindow"]) count++;
-		ArcModLog(@"validation: %lu visible Little Arc window(s)", (unsigned long)count);
-	}
 }
 
 // The browsers ArcMod can import from besides Arc, then Arc's own import for the rest.
@@ -990,11 +1250,26 @@ static void ArcModRefreshAppIcon(BOOL rewriteBundle) {
 
 #pragma mark - Updates
 
-static void ArcModAlert(NSString *message, NSString *information) {
+// Runs something that may show an alert, from the run loop. An alert that runs inside a block of the main queue holds up
+// that whole queue until it's answered, and Arc gets no page titles. In the default mode, so it waits for an open menu or
+// another alert of the whole app.
+static void ArcModAsk(dispatch_block_t ask) {
+	CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopDefaultMode, ask);
+	CFRunLoopWakeUp(CFRunLoopGetMain());
+}
+
+// AppKit refuses to quit while an alert is open, unless its window says otherwise. This lets the Dock's Quit, logging out
+// and an update quit ArcMod. With an alert of the whole app, the Quit menu item stays greyed out, as in other apps.
+static NSAlert *ArcModNewAlert(NSString *message, NSString *information) {
 	NSAlert *alert = [NSAlert new];
 	alert.messageText = message;
-	alert.informativeText = information;
-	[alert runModal];
+	alert.informativeText = information ?: @"";
+	alert.window.preventsApplicationTerminationWhenModal = NO;
+	return alert;
+}
+
+static void ArcModAlert(NSString *message, NSString *information) {
+	[ArcModNewAlert(message, information) runModal];
 }
 
 // Checks everything this copy is made of. `asked` is the one whose button or menu item was clicked, or nil for the daily check.
@@ -1025,9 +1300,11 @@ static void ArcModCheckForUpdates(ArcModReleaseSource *asked) {
 		if (allRead) [NSUserDefaults.standardUserDefaults setObject:NSDate.date forKey:ArcModLastUpdateCheckKey];
 		ArcModRefreshSettingsPane();
 		if (!asked) { ArcModInstallInBackground(); return; }
-		if (problem) ArcModAlert([NSString stringWithFormat:@"Couldn't check for %@ updates", asked.name], problem);
-		else if (asked.available) ArcModInstallUpdate(asked);
-		else ArcModAlert([NSString stringWithFormat:@"%@ is up to date", asked.name], [NSString stringWithFormat:@"You have %@.", asked.version ?: @"an unreleased build"]);
+		ArcModAsk(^{
+			if (problem) ArcModAlert([NSString stringWithFormat:@"Couldn't check for %@ updates", asked.name], problem);
+			else if (asked.available) ArcModInstallUpdate(asked);
+			else ArcModAlert([NSString stringWithFormat:@"%@ is up to date", asked.name], [NSString stringWithFormat:@"You have %@.", asked.version ?: @"an unreleased build"]);
+		});
 	});
 }
 
@@ -1305,12 +1582,10 @@ static void ArcModInstallUpdate(ArcModReleaseSource *source) {
 		// The installer in the app downloads the release and checks its SHA-256 while ArcMod stays open, then waits for
 		// ArcMod to quit, swaps the app (the old one goes to the Trash) and opens the new one. Windows and tabs come back.
 		NSString *installer = [NSBundle.mainBundle pathForResource:source.installerName ofType:@"sh"];
-		NSAlert *alert = [NSAlert new];
-		alert.messageText = [NSString stringWithFormat:@"Update %@ to %@?", source.name, version];
-		alert.informativeText = installer
+		NSAlert *alert = ArcModNewAlert([NSString stringWithFormat:@"Update %@ to %@?", source.name, version], installer
 			? @"ArcMod downloads the update while you keep browsing, then closes and opens again with it. Your windows and tabs come back.\n\n"
 				@"macOS then asks again to let ArcMod use \"Arc Safe Storage\": choose Always Allow."
-			: source == ArcModTweaksSource() ? @"The release page has the command that installs it." : @"Download the latest ArcMod DMG and replace ArcMod in Applications.";
+			: source == ArcModTweaksSource() ? @"The release page has the command that installs it." : @"Download the latest ArcMod DMG and replace ArcMod in Applications.");
 		if (source.localTweaks)
 			alert.informativeText = [alert.informativeText stringByAppendingString:@"\n\nThis build has your own tweaks, which the update takes out. Run tools/update-dylib.ts afterwards to put them back."];
 		alert.accessoryView = ArcModNotesView(source.notes);
@@ -1334,10 +1609,9 @@ static void ArcModInstallUpdate(ArcModReleaseSource *source) {
 		if (problem) ArcModAlert(@"Couldn't start the update", problem);
 		return;
 	}
-	NSAlert *alert = [NSAlert new];
-	alert.messageText = [NSString stringWithFormat:@"Update %@ to %@?", source.name, version];
-	alert.informativeText = [NSString stringWithFormat:@"Terminal updates the source in %@ and builds the new ArcMod while you keep browsing. "
-		@"Then it asks ArcMod to quit and reopens it. It takes about a minute.", repository];
+	NSAlert *alert = ArcModNewAlert([NSString stringWithFormat:@"Update %@ to %@?", source.name, version],
+		[NSString stringWithFormat:@"Terminal updates the source in %@ and builds the new ArcMod while you keep browsing. "
+			@"Then it asks ArcMod to quit and reopens it. It takes about a minute.", repository]);
 	[alert addButtonWithTitle:@"Update"];
 	[alert addButtonWithTitle:@"Release Notes"];
 	[alert addButtonWithTitle:@"Later"];
@@ -1368,9 +1642,16 @@ static NSString *const ArcModImportPendingKey = @"ArcModImportPending";
 static NSString *const ArcModWelcomeOverDataKey = @"ArcModWelcomeOverData"; // the pending one is for a copy that's in use already
 static BOOL gOfferImport, gOfferOverData;
 static BOOL gQuitting;
+static NSAlert *gSheet; // ArcModShowSheet's, while it's open
+
+static void ArcModWithdrawSheet(void) {
+	NSWindow *sheet = gSheet.window;
+	[sheet.sheetParent endSheet:sheet returnCode:NSModalResponseAbort];
+}
 
 static void ArcModImportOfferDone(void) {
 	gOfferImport = NO;
+	ArcModWithdrawSheet(); // Import from Arc… was chosen in the menu
 	[NSUserDefaults.standardUserDefaults setBool:YES forKey:ArcModImportOfferedKey];
 	[NSUserDefaults.standardUserDefaults removeObjectForKey:ArcModImportPendingKey];
 	[NSUserDefaults.standardUserDefaults removeObjectForKey:ArcModWelcomeOverDataKey];
@@ -1399,11 +1680,109 @@ static void ArcModNoteNewInstall(void) {
 	if (gOfferOverData) [defaults setBool:YES forKey:ArcModWelcomeOverDataKey];
 }
 
+// Arc answers "later" to quitting while downloads run and while its engine shuts down, and may still call it off. Known
+// before the app ends, so no sheet of ArcMod's flashes up on the way out.
+typedef NSApplicationTerminateReply (*ShouldTerminateIMP)(id, SEL, NSApplication *);
+typedef void (*ReplyToTerminateIMP)(id, SEL, BOOL);
+static ShouldTerminateIMP gOriginalShouldTerminate;
+static ReplyToTerminateIMP gOriginalReplyToTerminate;
+
+static NSApplicationTerminateReply ArcModShouldTerminate(id self, SEL command, NSApplication *app) {
+	gQuitting = YES;
+	NSApplicationTerminateReply reply = gOriginalShouldTerminate(self, command, app);
+	if (reply == NSTerminateCancel) gQuitting = NO;
+	return reply;
+}
+
+static void ArcModReplyToTerminate(id self, SEL command, BOOL quit) {
+	gQuitting = quit;
+	gOriginalReplyToTerminate(self, command, quit);
+}
+
+static void ArcModWatchQuitting(void) {
+	if (gOriginalShouldTerminate) return;
+	gOriginalShouldTerminate = (ShouldTerminateIMP)ArcModReplaceMethod([(id)NSApp.delegate class], @selector(applicationShouldTerminate:), (IMP)ArcModShouldTerminate);
+	gOriginalReplyToTerminate = (ReplyToTerminateIMP)ArcModReplaceMethod(NSApp.class, @selector(replyToApplicationShouldTerminate:), (IMP)ArcModReplyToTerminate);
+}
+
+// An open or save panel that waits behind another sheet isn't in the window's list of sheets, so ArcMod's sheet has to
+// make way before the panel opens.
+typedef void (*BeginPanelIMP)(id, SEL, NSWindow *, id);
+static BeginPanelIMP gOriginalBeginSavePanel, gOriginalBeginOpenPanel;
+
+static void ArcModMakeWayForPanel(NSWindow *window) {
+	if (gSheet && window.attachedSheet == gSheet.window) ArcModWithdrawSheet();
+}
+
+static void ArcModBeginSavePanel(id self, SEL command, NSWindow *window, id handler) {
+	ArcModMakeWayForPanel(window);
+	gOriginalBeginSavePanel(self, command, window, handler);
+}
+
+static void ArcModBeginOpenPanel(id self, SEL command, NSWindow *window, id handler) {
+	ArcModMakeWayForPanel(window);
+	gOriginalBeginOpenPanel(self, command, window, handler);
+}
+
+static void ArcModWatchPanels(void) {
+	if (gOriginalBeginSavePanel) return;
+	SEL begin = @selector(beginSheetModalForWindow:completionHandler:);
+	// First the open panel, a subclass that may or may not have a method of its own.
+	gOriginalBeginOpenPanel = (BeginPanelIMP)ArcModReplaceMethod(NSOpenPanel.class, begin, (IMP)ArcModBeginOpenPanel);
+	gOriginalBeginSavePanel = (BeginPanelIMP)ArcModReplaceMethod(NSSavePanel.class, begin, (IMP)ArcModBeginSavePanel);
+}
+
+// The front window that isn't incognito, as Arc tells AppleScript. One that Arc doesn't list counts as incognito.
+static NSWindow *ArcModWindowForSheet(void) {
+	SEL list = NSSelectorFromString(@"appleScriptWindows"), incognito = NSSelectorFromString(@"isIncognito");
+	Ivar shown = class_getInstanceVariable(NSClassFromString(@"AppleScriptWindowWrapper"), "browserWindow");
+	if (!shown || ![NSApp.delegate respondsToSelector:list]) return nil;
+	NSMutableArray<NSWindow *> *ordinary = [NSMutableArray new];
+	for (id item in ((NSArray *(*)(id, SEL))objc_msgSend)(NSApp.delegate, list)) {
+		NSWindow *window = object_getIvar(item, shown);
+		if (window && window.alphaValue > 0 /* not behind Curtain.m */ && !((BOOL (*)(id, SEL))objc_msgSend)(item, incognito)) [ordinary addObject:window];
+	}
+	for (NSWindow *window in NSApp.orderedWindows)
+		if (window.visible && [NSStringFromClass(window.class) isEqualToString:@"Arc.BrowserWindow"] && [ordinary containsObject:window]) return window;
+	return nil;
+}
+
+// Shows ArcMod's own alert on a browser window without another sheet, so the rest of ArcMod goes on, Quit included. NO when
+// there's no such window now, or ArcMod is quitting. The handler gets NSModalResponseAbort when the alert had to make way.
+static BOOL ArcModShowSheet(NSAlert *(^make)(void), void (^answered)(NSModalResponse)) {
+	ArcModWatchQuitting();
+	NSWindow *window = gQuitting || gSheet || NSApp.modalWindow ? nil : ArcModWindowForSheet();
+	if (!window || window.attachedSheet) return NO;
+	NSAlert *alert = make();
+	gSheet = alert;
+	ArcModWatchPanels();
+	// A window shows its sheets one after another, so Arc's question about quitting would wait out of sight behind this one,
+	// and Quit would seem to do nothing. ArcMod's makes way for any other sheet. There are several ways to open one, but
+	// apart from the panels above they're all in the window's list while they wait. In the common modes, since AppKit waits
+	// in a mode of its own when Arc answers "later" to quitting.
+	NSTimer *others = [NSTimer timerWithTimeInterval:0.25 repeats:YES block:^(__unused NSTimer *timer) {
+		if (window.sheets.count > 1) ArcModWithdrawSheet();
+	}];
+	[NSRunLoop.mainRunLoop addTimer:others forMode:NSRunLoopCommonModes];
+	// If the window closes, AppKit doesn't call the handler below: that's no answer. The timer has to end here then, or it
+	// would go on and keep the closed window.
+	id closing = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:window queue:nil
+		usingBlock:^(__unused NSNotification *note) { [others invalidate]; if (gSheet == alert) gSheet = nil; }];
+	[alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse answer) {
+		[others invalidate];
+		[NSNotificationCenter.defaultCenter removeObserver:closing];
+		gSheet = nil;
+		answered(answer);
+	}];
+	return YES;
+}
+
 // The importer needs the data ArcMod writes on its first launch (its sidebar), so wait for that and for a browser window. On a
 // new install macOS first asks about "Arc Safe Storage", and nothing opens until that's answered, so this waits for up to half an
 // hour. Otherwise the offer waits for the next launch. Never while ArcMod is quitting.
 // The browser window stays invisible meanwhile (Curtain.m), so the welcome is the first thing to be seen.
 static void ArcModOfferImport(int triesLeft) {
+	ArcModWatchQuitting();
 	if (!gOfferImport || gQuitting) return ArcModCurtainOpen(NO);
 	static int seen;
 	if (NSApp.modalWindow) ArcModCurtainOpen(NO); // what a dialog is about should be there too
@@ -1426,6 +1805,47 @@ static void ArcModOfferImport(int triesLeft) {
 	ArcModCurtainOpen(shown);
 	if (shown) ArcModImportOfferDone();
 	else ArcModLog(@"welcome: it couldn't be opened, so it's left for the next launch");
+}
+
+#pragma mark - Without the Keychain's key
+
+// Arc's app has an alert for an engine that can't decrypt, but it only lets people quit, and those who always refuse the key
+// go on without their logins. So the engine still tells Arc that encryption is there, and ArcMod shows its own alert.
+static void ArcModTellAboutLogins(NSString *message, NSString *information) {
+	if (ArcModShowSheet(^{
+		NSAlert *alert = ArcModNewAlert(message, information);
+		alert.alertStyle = NSAlertStyleCritical; // as Arc's
+		[alert addButtonWithTitle:@"Quit ArcMod"].keyEquivalent = @""; // it comes down by itself, maybe while someone types an address
+		NSButton *goOn = [alert addButtonWithTitle:@"Continue"];
+		goOn.keyEquivalent = @"\e";
+		alert.window.initialFirstResponder = goOn; // with macOS's keyboard navigation on, Space presses the button in focus
+		return alert;
+	}, ^(NSModalResponse answer) {
+		if (answer == NSAlertFirstButtonReturn) [NSApp terminate:nil];
+		else if (answer != NSAlertSecondButtonReturn) // another sheet came
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModTellAboutLogins(message, information); });
+	})) return;
+	// Only a Little Arc or an incognito window may be open for a long time.
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModTellAboutLogins(message, information); });
+}
+
+// The engine says on the main thread when it didn't get its key. One that deletes the logins then never says so.
+static void ArcModWatchKey(void) {
+	__block BOOL told = NO; // the engine may ask for its key more than once
+	[NSNotificationCenter.defaultCenter addObserverForName:@"ArcModKeyUnavailable" object:nil queue:nil usingBlock:^(NSNotification *note) {
+		if (told) return;
+		told = YES;
+		int error = [note.userInfo[@"error"] intValue]; // 0: there was no key, and a new one couldn't be saved
+		BOOL locked = [note.userInfo[@"locked"] boolValue];
+		BOOL refused = error == errSecAuthFailed || error == errSecUserCanceled;
+		ArcModLog(@"started without its Keychain key: %@ (%d)", !error ? @"no key saved" : locked ? @"the Keychain is locked" : refused ? @"not allowed" : @"the Keychain has a problem", error);
+		if (!(ArcModUsesKeychain() && !ArcModAgentSession().length) && ![NSUserDefaults.standardUserDefaults boolForKey:@"ArcModTellAboutLoginsInTests"]) return;
+		if (!error) ArcModTellAboutLogins(@"ArcMod couldn't save its key in your Keychain", @"Without it, logins from this session won't be kept after you quit. Quit ArcMod, open it again, and enter your Mac's password if macOS asks.");
+		else ArcModTellAboutLogins(@"ArcMod couldn't load your saved logins", locked
+			? @"They're still there, but your Keychain is locked, so you're signed out for now. Quit ArcMod, open it again, and enter your Mac's password when macOS asks."
+			: refused ? @"They're still there, but ArcMod wasn't allowed to read them, so you're signed out for now. Quit ArcMod, open it again, and choose Always Allow when macOS asks about \"Arc Safe Storage\"."
+			: @"ArcMod couldn't get its key from your Keychain, so you're signed out for now. Quit ArcMod and open it again."); // maybe the key is gone, and the logins with it
+	}];
 }
 
 #pragma mark - Settings → ArcMod
@@ -1672,6 +2092,115 @@ static NSView *ArcModSettingsDivider(void) {
 	return line;
 }
 
+// How a service plays: automatic, or one way picked by hand.
+static NSView *ArcModServiceRow(NSString *service) {
+	BOOL listed = [ArcModFairPlayServices() containsObject:service];
+	ArcModServiceState *state = [ArcModLayers() stateOf:service fairPlay:listed safari:ArcModSafariStreamingOn()];
+	NSString *way = state.layer == ArcModLayerFairPlay ? @"in the normal tab, as Safari" : state.layer == ArcModLayerSafari ? @"in WebKit, with its own sign-in" : @"in the normal tab";
+	NSPopUpButton *menu = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+	menu.menu.autoenablesItems = NO;
+	void (^add)(ArcModLayer, BOOL) = ^(ArcModLayer layer, BOOL enabled) {
+		[menu addItemWithTitle:ArcModLayerTitle(layer)];
+		menu.lastItem.tag = layer;
+		menu.lastItem.enabled = enabled;
+	};
+	add(ArcModLayerNone, YES);
+	add(ArcModLayerTab, YES);
+	if (listed) add(ArcModLayerFairPlay, YES);
+	add(ArcModLayerSafari, ArcModSafariStreamingOn());
+	[menu selectItemWithTag:state.why == ArcModLayerPicked ? state.layer : ArcModLayerNone];
+	menu.identifier = service;
+	menu.target = gSettingsTarget;
+	menu.action = @selector(pickLayer:);
+	menu.enabled = ArcModSafariStreamingAvailable();
+	menu.accessibilityLabel = ArcModServiceTitle(service);
+	return ArcModSettingsRow(ArcModServiceTitle(service), [NSString stringWithFormat:@"Plays %@.%@", way, state.why == ArcModLayerRefused ? @" It didn't start playing in the normal tab." : @""], menu);
+}
+
+// Under the switches for WebKit and DRM: each service, then a way to add others.
+static NSArray<NSView *> *ArcModServiceRows(void) {
+	NSMutableArray<NSView *> *rows = [NSMutableArray new];
+	for (NSString *service in ArcModSafariStreamingAvailable() ? ArcModLayers().services : @[]) [rows addObject:ArcModServiceRow(service)];
+	NSStackView *buttons = [NSStackView stackViewWithViews:@[ArcModSettingsButton(@"Add a Site…", @selector(addStreamingSite:), ArcModSafariStreamingAvailable()),
+		ArcModSettingsButton(@"Reset", @selector(resetStreamingSites:), ArcModSafariStreamingAvailable())]];
+	buttons.spacing = 6;
+	[rows addObject:ArcModSettingsRow(@"Other sites", @"They start in the normal tab. If a video doesn\u2019t start there, ArcMod asks before it uses WebKit. Only some known services move by themselves. Reset removes the choices you made here.", buttons)];
+	return rows;
+}
+
+static NSView *ArcModCommandRow(void) {
+	NSString *place = gCommandLinks.place.stringByAbbreviatingWithTildeInPath;
+	NSString *detail = @"Lets Claude, Codex and you use this browser from Terminal, as arcmod or arc.";
+	NSString *whyNot = ArcModWhyNoLinks();
+	BOOL isOn = ArcModCommandOn() && !whyNot, needsPassword = gCommandLinks.state == ArcModCommandNeedsPassword;
+	if (whyNot) detail = whyNot;
+	else if (gCommandFailed && needsPassword) detail = [NSString stringWithFormat:@"That didn't work. The reason is in %@.", ArcModLogPath()];
+	else if (gCommandLinks.state == ArcModCommandLinked) detail = [NSString stringWithFormat:@"Lets Claude, Codex and you use this browser from Terminal, as arcmod or arc. It's in %@.", place];
+	else if (gCommandLinks.state == ArcModCommandLinkedOnce) detail = place ? [NSString stringWithFormat:@"Lets Claude, Codex and you use this browser from Terminal, as arcmod. The short name arc is taken by %@.", place] : @"Lets Claude, Codex and you use this browser from Terminal, as arcmod.";
+	else if (gCommandLinks.state == ArcModCommandHidden) detail = [NSString stringWithFormat:@"It's in %@, but Terminal may not find it there. If so, add that folder to your shell's PATH and check again.", place];
+	else if (gCommandLinks.state == ArcModCommandOther) detail = [NSString stringWithFormat:@"It opens the ArcMod at %@, which was here first.", place];
+	else if (gCommandLinks.state == ArcModCommandTaken) detail = [NSString stringWithFormat:@"Another program at %@ has this name already. ArcMod left it alone.", place];
+	else if (gCommandLinks.state == ArcModCommandStuck) detail = [NSString stringWithFormat:isOn ? @"%@ leads to something else, and ArcMod can't change that folder. Remove it there yourself." : @"It's still at %@, a folder that ArcMod can't change. Remove it there yourself.", place];
+	else if (needsPassword) detail = isOn ? [NSString stringWithFormat:@"ArcMod needs your password to put it in %@.", place] : @"ArcMod needs your password to remove it.";
+	NSSwitch *toggle = ArcModSettingsSwitch(isOn, @selector(setCommand:), !whyNot);
+	toggle.accessibilityLabel = @"arcmod command";
+	NSString *button = needsPassword ? (isOn ? @"Install…" : @"Remove…") : gCommandLinks.state == ArcModCommandHidden ? @"Check Again" : nil;
+	if (!button) return ArcModSettingsRow(@"arcmod command", detail, toggle);
+	NSStackView *controls = [NSStackView stackViewWithViews:@[ArcModSettingsButton(button, @selector(changeCommand:), YES), toggle]];
+	controls.spacing = 6;
+	return ArcModSettingsRow(@"arcmod command", detail, controls);
+}
+
+// One for each agent that's on this Mac.
+static NSArray<NSView *> *ArcModSkillRows(void) {
+	NSMutableArray<NSView *> *rows = [NSMutableArray new];
+	for (NSDictionary<NSString *, id> *agent in ArcModSkillAgents()) {
+		if (!ArcModHasAgent(ArcModSkillSigns(agent, ArcModLinksHome() ?: NSHomeDirectory()))) continue;
+		NSString *key = agent[@"key"], *others = agent[@"others"], *place = [@"~" stringByAppendingPathComponent:agent[@"place"]], *skills = place.stringByDeletingLastPathComponent;
+		NSInteger state = gSkills[key].integerValue; // 0: not looked at yet
+		NSString *whyNot = ArcModWhyNoLinks();
+		BOOL works = !whyNot && (!state || ArcModCommandWorks(gCommandLinks));
+		NSString *detail = [NSString stringWithFormat:@"Tells %@ when and how to use this browser with arcmod.", agent[@"name"]];
+		if (whyNot) detail = whyNot;
+		else if (state == ArcModSkillFailed) detail = [NSString stringWithFormat:@"ArcMod can't change %@.", skills];
+		else if (!works) detail = ArcModCommandOn() ? @"Needs the arcmod command, which isn't installed. The row above says why." : @"Needs the arcmod command, which is switched off.";
+		else if (state == ArcModSkillTaken) detail = [NSString stringWithFormat:@"Something else is at %@ already. ArcMod left it alone.", place];
+		else if (state == ArcModSkillLinked) detail = [NSString stringWithFormat:@"%@ It's in %@%@.", detail, skills, others ? [NSString stringWithFormat:@", which %@ and others read too", others] : @""];
+		NSString *title = [NSString stringWithFormat:@"Skill for %@%@", agent[@"name"], others ? @" and others" : @""];
+		NSSwitch *toggle = ArcModSettingsSwitch(works && ArcModSkillOn(key), @selector(setSkill:), works);
+		toggle.identifier = key;
+		toggle.accessibilityLabel = title;
+		[rows addObject:ArcModSettingsRow(title, detail, toggle)];
+	}
+	return rows;
+}
+
+// What agents and other programs may do here, apart from Max's own switch for browser tools. The apps chosen with Always Allow in "Allow remote debugging?". The engine keeps the list, and only that question adds to it.
+static NSView *ArcModAgentRows(void) {
+	NSMutableArray<NSView *> *rows = [NSMutableArray new];
+	[rows addObject:ArcModCommandRow()];
+	[rows addObjectsFromArray:ArcModSkillRows()];
+	Class engine = NSClassFromString(@"ArcWebContents");
+	SEL allowed = NSSelectorFromString(@"arcmodAllowedAgents");
+	NSArray<NSDictionary<NSString *, NSString *> *> *agents = [engine respondsToSelector:allowed] ? ((id (*)(id, SEL))objc_msgSend)(engine, allowed) : @[];
+	for (NSDictionary<NSString *, NSString *> *agent in agents) {
+		NSButton *remove = ArcModSettingsButton(@"Remove", @selector(removeAgent:), YES);
+		remove.identifier = agent[@"id"];
+		// Its cell is what VoiceOver reads.
+		remove.cell.accessibilityLabel = [NSString stringWithFormat:@"Remove %@", agent[@"name"]];
+		// The words of the engine's question. Without agent tools arcmod does nothing, whoever is allowed.
+		NSString *detail = [agent[@"id"] isEqual:@"arcmod"]
+			? @"This is for every program on this Mac that uses arcmod, until you remove it here. They can use everything you're signed in to, without asking. Removing it disconnects them."
+			: [NSString stringWithFormat:@"Every %@ session, and every program it runs, can control this whole browser with your logins, without asking. Only arcmod has a permission of its own. Removing it disconnects them.", agent[@"name"]];
+		[rows addObject:ArcModSettingsRow([NSString stringWithFormat:@"%@ is always allowed", agent[@"name"]], detail, remove)];
+	}
+	[rows addObject:ArcModSettingsRow(@"Let apps run JavaScript in tabs", @"AppleScript's execute javascript, for apps you've let control ArcMod. It can read and change any page you're signed in to.",
+		ArcModSettingsSwitch(ArcModAppleScriptJavaScriptOn(), @selector(setAppleScriptJavaScript:), YES))];
+	[rows addObject:ArcModSettingsRow(@"Developer menu", @"Arc\u2019s own hidden menu, from the next launch. Careful: some items crash Arc, reset it, or delete things.",
+		ArcModSettingsSwitch([NSUserDefaults.standardUserDefaults boolForKey:ArcModDeveloperMenuKey], @selector(setDeveloperMenu:), YES))];
+	return ArcModSettingsGroup(rows);
+}
+
 static NSView *ArcModBuildSettingsPane(void) {
 	BOOL agent = ArcModAgentSession().length > 0;
 	NSTextField *name = [NSTextField textFieldWithString:ArcModAppName()];
@@ -1708,12 +2237,12 @@ static NSView *ArcModBuildSettingsPane(void) {
 		]),
 		ArcModSettingsDivider(),
 		ArcModSettingsIntro(@"Control how Little Arc windows open and which sites open in Safari's engine, WebKit, instead of Chromium."),
-		ArcModSettingsGroup(@[
+		ArcModSettingsGroup([@[
 			ArcModSettingsRow(@"Low data mode", @"For slow or metered connections. Low leaves out ads, trackers and web fonts, and videos wait for you. Ultra low leaves out pictures, video and sound too. Update checks and 5-Second Previews wait until it\u2019s off. The address bar keeps count of about how much you saved. Click it to load everything on a site.",
 				ArcModLowDataChoice()),
 			ArcModSettingsRow(@"Google accounts", @"Open Gemini, Gmail, Calendar and others with the account you choose, such as gemini.google.com/u/1.",
 				ArcModSettingsButton(@"Choose\u2026", @selector(chooseGoogleAccounts:), YES)),
-			ArcModSettingsRow(@"Single Little Arc window", @"Reuse one Little Arc window for external links.",
+			ArcModSettingsRow(@"Single Little Arc window", @"A link replaces the page in Little Arc, unless you could lose something there. Links opened together each get their own.",
 				ArcModSettingsSwitch(ArcModOneLittleArc(), @selector(setOneLittleArc:), !agent)),
 			ArcModSettingsRow(@"Picture in picture when you switch windows", @"A video that\u2019s playing pops out when you go to another window or app, and goes back when you return.",
 				ArcModSettingsSwitch(ArcModAutoPictureOn(), @selector(setAutoPicture:), YES)),
@@ -1725,18 +2254,11 @@ static NSView *ArcModBuildSettingsPane(void) {
 				? @"Only needed on Arc Engine."
 				: !ArcModFairPlayAvailable() ? @"Chromium needs macOS 14 and a newer Arc Engine for this."
 				: @"DRM is the copy protection on streaming sites. Chrome unlocks it with Google\u2019s Widevine, but some sites only trust browsers Google has signed, and ArcMod isn\u2019t one. So Chromium here borrows Apple\u2019s FairPlay: Netflix and Spotify play in a normal tab, with your extensions, and other DRM sites use WebKit. WebKit is Safari\u2019s engine, with FairPlay built in but no extensions. Pick it to play them all there. You may have to sign in again. Takes effect when you reopen ArcMod.",
-				ArcModProtectedVideoChoice()),
-			ArcModSettingsRow(@"DRM sites", [NSString stringWithFormat:@"%@\nThese open in WebKit. Netflix and Spotify don\u2019t while Chromium is picked above.", [ArcModSafariStreamingSites() componentsJoinedByString:@", "]],
-				ArcModSettingsButton(@"Edit…", @selector(editStreamingSites:), ArcModSafariStreamingAvailable())),
-		]),
+				ArcModProtectedVideoChoice())
+		] arrayByAddingObjectsFromArray:ArcModServiceRows()]),
 		ArcModSettingsDivider(),
 		ArcModSettingsIntro(@"Developer integrations, data import, and updates."),
-		ArcModSettingsGroup(@[
-			ArcModSettingsRow(@"Let apps run JavaScript in tabs", @"AppleScript's execute javascript, for apps you've let control ArcMod. It can read and change any page you're signed in to.",
-				ArcModSettingsSwitch(ArcModAppleScriptJavaScriptOn(), @selector(setAppleScriptJavaScript:), YES)),
-			ArcModSettingsRow(@"Developer menu", @"Arc\u2019s own hidden menu, from the next launch. Careful: some items crash Arc, reset it, or delete things.",
-				ArcModSettingsSwitch([NSUserDefaults.standardUserDefaults boolForKey:ArcModDeveloperMenuKey], @selector(setDeveloperMenu:), YES)),
-		]),
+		ArcModAgentRows(),
 		ArcModSettingsGroup([@[
 			ArcModSettingsRow(@"Import from Arc", @"Copy spaces, tabs, extensions, and logins without modifying Arc.",
 				ArcModSettingsButton(@"Import…", @selector(importFromArc:), ArcModIsEverydayBuild())),
@@ -1889,34 +2411,54 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 - (void)setOneLittleArc:(NSSwitch *)sender { ArcModSetOneLittleArc(sender.state == NSControlStateValueOn); }
 - (void)setAutoPicture:(NSSwitch *)sender { ArcModSetAutoPictureOn(sender.state == NSControlStateValueOn); }
 - (void)setFairPlay:(NSPopUpButton *)sender { [NSUserDefaults.standardUserDefaults setBool:sender.indexOfSelectedItem == 0 forKey:ArcModFairPlayKey]; }
-- (void)setSafariStreaming:(NSSwitch *)sender { ArcModSetSafariStreamingOn(sender.state == NSControlStateValueOn); }
-- (void)editStreamingSites:(id)sender {
+- (void)setSafariStreaming:(NSSwitch *)sender {
+	ArcModSetSafariStreamingOn(sender.state == NSControlStateValueOn);
+	dispatch_async(dispatch_get_main_queue(), ^{ ArcModRefreshSettingsPane(); }); // the services' menus follow this
+}
+- (void)pickLayer:(NSPopUpButton *)sender {
+	ArcModPickLayer(sender.selectedTag, sender.identifier);
+	dispatch_async(dispatch_get_main_queue(), ^{ ArcModRefreshSettingsPane(); });
+}
+- (void)resetStreamingSites:(id)sender {
+	(void)sender;
+	ArcModResetStreaming();
+	ArcModRefreshSettingsPane();
+}
+- (void)addStreamingSite:(id)sender {
 	(void)sender;
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = @"DRM sites";
-	alert.informativeText = @"These open in WebKit, which can play them. One site per line (or separated by commas), like disneyplus.com. Its subdomains count too. Swapping a site in the View menu adds or removes it here.";
-	NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 300, 140)];
-	scroll.hasVerticalScroller = YES;
-	scroll.borderType = NSBezelBorder;
-	NSTextView *text = [[NSTextView alloc] initWithFrame:scroll.bounds];
-	text.font = [NSFont systemFontOfSize:NSFont.systemFontSize];
-	text.richText = NO;
-	text.automaticSpellingCorrectionEnabled = NO;
-	text.automaticTextReplacementEnabled = NO;
-	text.string = [[ArcModSafariStreamingSites() componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
-	text.autoresizingMask = NSViewWidthSizable;
-	scroll.documentView = text;
-	alert.accessoryView = scroll;
-	[alert addButtonWithTitle:@"Save"];
+	alert.messageText = @"Open a site in WebKit";
+	alert.informativeText = @"A site like disneyplus.com. Its subdomains count too.";
+	NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)];
+	field.placeholderString = @"example.com";
+	alert.accessoryView = field;
+	[alert addButtonWithTitle:@"Add"];
 	[alert addButtonWithTitle:@"Cancel"];
-	[alert addButtonWithTitle:@"Reset"];
-	alert.window.initialFirstResponder = text;
-	NSModalResponse answer = [alert runModal];
-	NSArray<NSString *> *rejected = answer == NSAlertFirstButtonReturn ? ArcModSetSafariStreamingSites(text.string) : @[];
-	if (answer == NSAlertThirdButtonReturn) ArcModResetSafariStreamingSites();
+	alert.window.initialFirstResponder = field;
+	if ([alert runModal] != NSAlertFirstButtonReturn) return;
+	NSString *site = ArcModStreamingSiteFrom(field.stringValue);
+	if (site) ArcModPickLayer(ArcModLayerSafari, site);
+	else ArcModAlert(@"That isn't a site", @"A site looks like disneyplus.com.");
 	ArcModRefreshSettingsPane();
-	if (rejected.count)
-		ArcModAlert(@"Some entries aren't sites", [NSString stringWithFormat:@"These were left out: %@. A site looks like netflix.com.", [rejected componentsJoinedByString:@", "]]);
+}
+- (void)setCommand:(NSSwitch *)sender {
+	[NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:ArcModCommandKey];
+	// Off in Max ends arcmod too (tools/agent-tools-setting.ts), so turning this on has to allow it again.
+	if (sender.state == NSControlStateValueOn) [NSUserDefaults.standardUserDefaults setBool:YES forKey:ArcModAgentToolsKey];
+	ArcModUpdateCommand(YES, NO);
+}
+// Check Again never asks for the password. If it's needed, the button becomes Install….
+- (void)changeCommand:(id)sender { ArcModUpdateCommand(YES, gCommandLinks.state == ArcModCommandNeedsPassword); }
+- (void)setSkill:(NSSwitch *)sender {
+	[NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:sender.identifier];
+	if (ArcModWhyNoLinks()) return;
+	NSString *home = ArcModLinksHome(), *switchedOff = sender.state == NSControlStateValueOn ? nil : sender.identifier;
+	dispatch_async(ArcModLinksQueue(), ^{ ArcModUpdateSkills(home, switchedOff); });
+}
+- (void)removeAgent:(NSButton *)sender {
+	Class engine = NSClassFromString(@"ArcWebContents");
+	SEL remove = NSSelectorFromString(@"arcmodRemoveAllowedAgent:");
+	if ([engine respondsToSelector:remove]) ((void (*)(id, SEL, NSString *))objc_msgSend)(engine, remove, sender.identifier);
 }
 - (void)setAppleScriptJavaScript:(NSSwitch *)sender {
 	[NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:ArcModAppleScriptJavaScriptKey];
@@ -2059,6 +2601,10 @@ static void ArcModInstallSettingsPane(void) {
 	gOriginalToolbarItem = (ToolbarItemIMP)ArcModReplaceMethod(tabs, itemFor, (IMP)ArcModToolbarItem);
 	gOriginalItemSelected = (ItemSelectedIMP)ArcModReplaceMethod(style, selected, (IMP)ArcModItemSelected);
 	gOriginalSettingsShowWindow = (ShowWindowIMP)ArcModReplaceMethod(controller, @selector(showWindow:), (IMP)ArcModSettingsShowWindow);
+	// From the engine, also after Remove. The pane is rebuilt after the click that caused it has ended.
+	[NSNotificationCenter.defaultCenter addObserverForName:@"ArcModAllowedAgentsChanged" object:nil queue:nil usingBlock:^(__unused NSNotification *note) { dispatch_async(dispatch_get_main_queue(), ^{ ArcModRefreshSettingsPane(); }); }];
+	// The answer to a question about a service is one of the pane's choices.
+	[NSNotificationCenter.defaultCenter addObserverForName:ArcModStreamingAnswerSavedNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) { ArcModRefreshSettingsPane(); }];
 	ArcModLog(@"settings: ArcMod pane installed");
 }
 
@@ -2082,6 +2628,8 @@ static void ArcModOpenSettingsPane(void) {
 	ArcModSelectSettingsPane(30);
 }
 
+static BOOL ArcModSettingsPaneShown(void) { return gSettingsPane.window.isVisible; }
+
 // Chromium switches ArcMod needs from the first moment: Arc's hosts resolve to nowhere, and no sync or
 // background networking. The everyday ArcMod keeps cookies and passwords under Arc's own Keychain item
 // ("Arc Safe Storage"), like Arc, and never runs with --use-mock-keychain: that key is Chromium's fixed test
@@ -2091,9 +2639,21 @@ static void ArcModOpenSettingsPane(void) {
 // Arc's app hands Chromium its arguments through ArcBrowserApplicationConfiguration (the same initializer in
 // Arc's engine and in Arc Engine), so they're added there; that lets ArcMod open like any app (Finder, Dock,
 // Spotlight). tools/run-mod.sh passes the same ones, and a switch that's already there isn't added twice.
+// Chromium drops the spaces around an argument before it reads it, so " --use-mock-keychain" counts too.
+static NSString *ArcModTrimmed(NSString *argument) {
+	return [argument stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" \t\n\v\f\r"]];
+}
+
+// Literally, as Chromium looks for it: otherwise "=" and a combining character after it count as another character.
+static NSRange ArcModEquals(NSString *argument) {
+	return [argument rangeOfString:@"=" options:NSLiteralSearch];
+}
+
 // The switch's name, with Chromium's one- or two-dash forms treated alike.
 static NSString *ArcModSwitchName(NSString *argument) {
-	NSString *name = [argument componentsSeparatedByString:@"="].firstObject;
+	NSString *name = ArcModTrimmed(argument);
+	NSRange equals = ArcModEquals(name);
+	if (equals.location != NSNotFound) name = [name substringToIndex:equals.location];
 	while ([name hasPrefix:@"-"]) name = [name substringFromIndex:1];
 	return name;
 }
@@ -2107,17 +2667,18 @@ static NSArray<NSString *> *ArcModWithLaunchSwitches(NSArray<NSString *> *argv) 
 	NSMutableSet<NSString *> *present = [NSMutableSet new];
 	const BOOL keychain = ArcModUsesKeychain();
 	BOOL switches = YES;
-	for (id argument in argv) {
-		if (![argument isKindOfClass:NSString.class]) continue;
+	for (id given in argv) {
+		if (![given isKindOfClass:NSString.class]) continue;
+		NSString *argument = result.count ? ArcModTrimmed(given) : given;
 		if ([argument isEqualToString:@"--"]) switches = NO;
 		if (switches && result.count && [argument hasPrefix:@"-"]) {
 			NSString *name = ArcModSwitchName(argument);
 			if (keychain && [name isEqualToString:@"use-mock-keychain"]) continue;
 			[present addObject:name];
-			NSRange equals = [argument rangeOfString:@"="];
+			NSRange equals = ArcModEquals(argument);
 			NSString *value = equals.location == NSNotFound ? @"" : [argument substringFromIndex:NSMaxRange(equals)];
-			if ([name isEqualToString:@"host-resolver-rules"] && rules.length && equals.location != NSNotFound && ![value hasPrefix:rules]) {
-				[result addObject:[NSString stringWithFormat:@"--host-resolver-rules=%@, %@", rules, value]];
+			if ([name isEqualToString:@"host-resolver-rules"] && rules.length && ![[value stringByAppendingString:@","] hasPrefix:[rules stringByAppendingString:@","]]) {
+				[result addObject:[NSString stringWithFormat:@"--host-resolver-rules=%@%@%@", rules, value.length ? @", " : @"", value]];
 				continue;
 			}
 			if ([name isEqualToString:@"enable-features"] && ArcModFairPlayOn() && ![value containsString:@"ArcFairPlay"]) {
@@ -2381,8 +2942,8 @@ __attribute__((constructor)) static void ArcModInit(void) {
 	ArcModNoteNewInstall();
 	if (gOfferImport) ArcModCurtainClose();
 	ArcModInstallUpdateCard();
+	ArcModWatchKey();
 	ArcModEnsureKeychainProfile();
-	ArcModApplyLittleArcSetting();
 	ArcModSettleFairPlay();
 	ArcModAddLaunchSwitches();
 	ArcModInstallSettingsPane();
@@ -2443,10 +3004,14 @@ __attribute__((constructor)) static void ArcModInit(void) {
 		ArcModInstallHooks();
 		ArcModInstallReopenHook();
 		ArcModInstallPlayerWindowFix();
+		// Before the AppleScript switch, which holds other apps to a setting and mustn't decide about ArcMod.
+		NSString *noActions = ArcModInstallBrowserActions(ArcModOpenSettingsPane, ArcModSettingsPaneShown);
+		if (noActions) ArcModLog(@"actions: left out, %@", noActions);
 		ArcModInstallAppleScriptFix();
 		ArcModInstallSheetQuitFix();
 		ArcModRefreshAppIcon(NO);
 		ArcModApplyAppName();
+		ArcModUpdateCommand(NO, NO);
 		// At most one release check a day: 15 s after launch, then whenever the hourly timer finds the last one stale.
 		void (^checkIfDue)(void) = ^{
 			NSDate *checked = [NSUserDefaults.standardUserDefaults objectForKey:ArcModLastUpdateCheckKey];
@@ -2481,7 +3046,6 @@ __attribute__((constructor)) static void ArcModInit(void) {
 		[[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(__unused NSNotification *quit) { gQuitting = YES; ArcModCloseOnboarding(); ArcModFinishSavingBoosts(); }];
 		ArcModOfferImport(30 * 60 * 10);
 		[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event) {
-			ArcModConsolidateLittleWindows(event.object);
 			ArcModInstallWindowBadge(event.object);
 		}];
 	}];

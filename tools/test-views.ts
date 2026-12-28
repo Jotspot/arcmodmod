@@ -43,7 +43,7 @@ const test = async (name: string, files: readonly string[], args: readonly strin
 
 const passed = await Promise.all([
   test("ArcModViewsTest", [join(local, "Views.test.m"), ...sources, ...swiftObject(root)], [pictures]),
-  test("ArcModSwapTest", [join(local, "EngineSwap.test.m"), join(local, "SafariStreaming.m")], []),
+  test("ArcModSwapTest", [join(local, "EngineSwap.test.m"), join(local, "SafariStreaming.m"), join(local, "StreamingLayers.m")], []),
 ]);
 if (passed.includes(false)) process.exit(1);
 if (process.argv[2] !== undefined) console.log(`pictures in ${pictures}`);

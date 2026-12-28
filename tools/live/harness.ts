@@ -2,7 +2,7 @@
 // A check fails if the browser crashes, if Chromium writes a crash report while it keeps running, if the app stops
 // answering, or if the visible result is wrong. Asking only the page isn't enough: a page can report full screen or
 // picture-in-picture while the window shows nothing.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { finalApp, runningAt } from "../build-paths";
@@ -11,11 +11,11 @@ import { forgetWindows } from "./saved-state";
 import { hasTurn, marked, takeTurn } from "./turn";
 
 export type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
-export type Window = { readonly class: string; readonly title: string; readonly width: number; readonly height: number; readonly sheet: boolean; readonly attached: boolean; readonly fullScreen: boolean; readonly number: number };
+export type Window = { readonly class: string; readonly title: string; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly sheet: boolean; readonly parent: number; readonly attached: boolean; readonly fullScreen: boolean; readonly number: number; readonly covered: number; readonly onSpace: boolean; readonly key: boolean };
 export type MenuItem = { readonly path: string; readonly enabled: boolean };
 export type Target = { readonly id: string; readonly type: string; readonly url: string; readonly webSocketDebuggerUrl: string };
 
-const app = finalApp("ArcModValidation");
+export const app = finalApp("ArcModValidation");
 const executable = join(app, "Contents/MacOS/Arc");
 export const bundleId = "company.thebrowser.Browser.mod.validation";
 const data = join(homedir(), "Library/Application Support/ArcModValidation");
@@ -39,9 +39,14 @@ export const downloads = join(scratch, "downloads");
 // The lines of the browser's log with this in them.
 export const logged = (part: string): readonly string[] => existsSync(appLog) ? readFileSync(appLog, "utf8").split("\n").filter((line) => line.includes(part)) : [];
 const probeLibrary = join(scratch, "probe.dylib");
+// What keychain.m answers when it's asked for the key.
+const keychainAnswers = { given: 0, refused: -25293, locked: -25308, unsaved: -25300, broken: -25307 } as const;
+const keychainLibrary = join(scratch, "keychain.dylib");
 const buildProbe = (): void => {
-  const built = Bun.spawnSync(["clang", "-dynamiclib", "-fobjc-arc", "-arch", "arm64", "-framework", "AppKit", "-framework", "WebKit", join(import.meta.dir, "probe.m"), join(import.meta.dir, "entry-probe.m"), "-o", probeLibrary]);
-  if (!built.success) throw new Error(`the probe didn't compile:\n${built.stderr.toString()}`);
+  for (const [library, frameworks, sources] of [[probeLibrary, ["AppKit", "WebKit"], ["probe.m", "entry-probe.m"]], [keychainLibrary, ["Foundation", "Security"], ["keychain.m"]]] as const) {
+    const built = Bun.spawnSync(["clang", "-dynamiclib", "-fobjc-arc", "-arch", "arm64", ...frameworks.flatMap((name) => ["-framework", name]), ...sources.map((name) => join(import.meta.dir, name)), "-o", library]);
+    if (!built.success) throw new Error(`${sources.join(" and ")} didn't compile:\n${built.stderr.toString()}`);
+  }
 };
 
 const processId = (): number | undefined => {
@@ -171,17 +176,69 @@ const pickersBefore = new Set(colorPickers());
 export const endColorPickers = (): void => {
   for (const pid of colorPickers()) if (!pickersBefore.has(pid)) process.kill(pid, "SIGKILL");
 };
+// What decides whether macOS puts a new app in front, noted just before each start. On 2026-12-27 the same checks passed and
+// failed on one Mac, and nothing told what was different.
+const lastEnd = join(homedir(), ".arcmod", "live-tests", "last-end"); // also for the next run
+const noteEnd = (): void => writeFileSync(lastEnd, "");
+const launch = { at: 0, before: "nothing noted" };
+const noteLaunch = (): void => {
+  const owners = output(["osascript", "-l", "JavaScript", "-e", `ObjC.import("CoreGraphics"); ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0)).js.map((each) => each.js).filter((each) => each.kCGWindowLayer.js === 0).map((each) => each.kCGWindowOwnerName.js).join(", ")`]);
+  const ended = existsSync(lastEnd) ? `${Math.round((Date.now() - statSync(lastEnd).mtimeMs) / 1000)} s after a test app ended` : "with no earlier test app known";
+  launch.before = `${ended}, ${frontApp()} in front, windows from front to back: ${owners || "none, or macOS didn't say"}`;
+  launch.at = Date.now();
+};
+const aboutLaunch = (): string => `ArcMod was opened ${Math.round((Date.now() - launch.at) / 1000)} s ago, ${launch.before}`;
+// Another app with a window, for the checks that ArcMod stays behind it. The app that happens to be in front won't do: if
+// it has no window, as Finder often doesn't, macOS puts a new app in front of it, and then nothing shows that ArcMod
+// came forward by itself.
+const otherApp = join(scratch, "Other App.app");
+const frontApp = (): string => output(["lsappinfo", "info", "-only", "name", output(["lsappinfo", "front"])]).split('"')[3] ?? "no app";
+export const toOtherApp = async (): Promise<void> => {
+  if (!existsSync(otherApp)) {
+    mkdirSync(join(otherApp, "Contents/MacOS"), { recursive: true });
+    writeFileSync(join(otherApp, "Contents/Info.plist"), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>arcmod.live.other-app</string><key>CFBundleName</key><string>Other App</string><key>CFBundleExecutable</key><string>other-app</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>`);
+    const built = Bun.spawnSync(["clang", "-fobjc-arc", "-framework", "AppKit", join(import.meta.dir, "other-app.m"), "-o", join(otherApp, "Contents/MacOS/other-app")]);
+    if (!built.success) throw new Error(`the other app didn't compile:\n${built.stderr.toString()}`);
+  }
+  output(["open", otherApp, "--args", String(process.pid)]);
+  if (await waitFor(() => frontApp() === "Other App" ? true : undefined, 8) === undefined) throw new Error(`the other app didn't come to the front; ${frontApp()} is there (${aboutLaunch()})`);
+};
+// The same, after the person has used ArcMod. Until an app has been in front once, macOS doesn't let it come forward by
+// itself in its first minute, and a check would pass for that reason.
+export const fromArcModToOtherApp = async (): Promise<void> => {
+  await toOtherApp();
+  output(["open", app]);
+  if (await waitFor(() => frontApp() === "Other App" ? undefined : true, 8) === undefined) throw new Error(`ArcMod didn't come to the front when it was opened (${aboutLaunch()})`);
+  await toOtherApp();
+};
+export const cameForward = (): string | undefined => frontApp() === "Other App" ? undefined : `${frontApp()} came to the front (${aboutLaunch()})`;
+// Something that the person does in ArcMod, which Arc brings to the front for it, before they go back to the other app.
+export const asPerson = async (act: () => Promise<unknown>): Promise<void> => {
+  await act();
+  await waitFor(() => frontApp() === "Other App" ? undefined : true, 1.5);
+  await Bun.sleep(400); // Arc may ask macOS twice
+  await toOtherApp();
+};
+const otherAppRunning = (command: "pgrep" | "pkill"): boolean => output([command, "-f", join(otherApp, "Contents/MacOS/other-app")]) !== "";
+// After the person had to do something in ArcMod. Does nothing in the checks without the other app.
+export const backToOtherApp = async (): Promise<void> => { if (otherAppRunning("pgrep")) await toOtherApp(); };
 export const stop = async (): Promise<void> => {
+  otherAppRunning("pkill");
   const pid = processId();
   if (pid === undefined || !hasTurn()) return;
   process.kill(pid, "SIGKILL");
   await waitFor(() => processId() === undefined ? true : undefined, 8);
+  noteEnd();
   await Bun.sleep(400);
 };
+// Whether the app ends by itself within a while, once something has told it to.
+export const ends = async (): Promise<boolean> => await waitFor(() => processId() === undefined ? true : undefined, 12) === true;
 // Quits the way a person does, so the app saves its state. Returns false if it's still running after a while.
 export const quit = async (): Promise<boolean> => {
   await tell("quit");
-  return await waitFor(() => processId() === undefined ? true : undefined, 12) === true;
+  if (!await ends()) return false;
+  noteEnd();
+  return true;
 };
 // An earlier test app that is still exiting keeps the debugging port, and then the next one shows no pages.
 const portOwner = (): string => output(["lsof", "-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"]).split("\n")[0] ?? "";
@@ -213,7 +270,7 @@ export const inPersonalDownloads = (): ReadonlySet<string> | undefined => {
 // Keeps the test app away from the servers of Arc's own services.
 export const resolverRules = (): string => output(["/usr/libexec/PlistBuddy", "-c", "Print :ArcModHostResolverRules", join(app, "Contents/Info.plist")]);
 const running: { pid: number | undefined } = { pid: undefined }; // the test app that start() last started
-export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly settings?: Readonly<Record<string, boolean>>; readonly opening?: readonly string[]; readonly googleUpdates?: boolean } = {}, tries = 3): Promise<void> => {
+export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly keychain?: keyof typeof keychainAnswers; readonly settings?: Readonly<Record<string, boolean | string>>; readonly opening?: readonly string[]; readonly googleUpdates?: boolean } = {}, tries = 3): Promise<void> => {
   if (!existsSync(app)) throw new Error(`no test build at ${app}; make one with bun tools/build-mod.ts --validation`);
   if (!existsSync(probeLibrary)) buildProbe();
   await takeTurn();
@@ -230,21 +287,28 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   }
   // Menu names differ between kinds of English.
   output(["defaults", "write", bundleId, "AppleLanguages", "-array", "en-US"]);
-  for (const [key, value] of Object.entries(options.settings ?? {})) output(["defaults", "write", bundleId, key, "-bool", value ? "YES" : "NO"]);
+  for (const [key, value] of Object.entries(options.settings ?? {})) output(["defaults", "write", bundleId, key, ...(typeof value === "string" ? [value] : ["-bool", value ? "YES" : "NO"])]); // text: a property list
   // After a crash, macOS asks whether to reopen the windows, and that alert keeps the browser from starting. `restore`
   // is for a start after quit(), where the open tab has to come back as it does in the everyday app.
   output(["defaults", "write", bundleId, "ApplePersistenceIgnoreState", "-bool", options.restore === true ? "NO" : "YES"]);
   rmSync(appLog, { force: true });
+  // `keychain`: the app takes its key from the Keychain in keychain.m, as the everyday app does from the real one. The
+  // engine doesn't open the debugging port then, except for another data folder.
   // `googleUpdates`: leaves Chromium's own background downloads on, as in the everyday app; only for checking those.
   // `opening`: links or files that another app opens while the browser isn't running, so they start it. A Little Arc may
   // then be its only window.
   const opening = options.opening ?? [];
-  output(["open", "-g", "--stderr", appLog, "--env", `DYLD_INSERT_LIBRARIES=${probeLibrary}`, "--env", `ARCMOD_PROBE=${scratch}`, ...(opening.length === 0 ? [app] : ["-a", app, ...opening]), "--args", marked, "--use-mock-keychain",
+  noteLaunch();
+  output(["open", "-g", "--stderr", appLog, "--env", `DYLD_INSERT_LIBRARIES=${[probeLibrary, ...(options.keychain === undefined ? [] : [keychainLibrary])].join(":")}`, "--env", `ARCMOD_PROBE=${scratch}`,
+    ...(options.keychain === undefined ? [] : ["--env", `ARCMOD_LIVE_KEYCHAIN=${keychainAnswers[options.keychain]}`]), ...(opening.length === 0 ? [app] : ["-a", app, ...opening]), "--args", marked, "--use-mock-keychain",
     "--no-default-browser-check", "--disable-sync", ...(options.googleUpdates === true ? [] : ["--disable-background-networking"]), "--disable-backgrounding-occluded-windows", `--host-resolver-rules=${resolverRules()}`,
     ...(options.debuggingPort === false ? [] : ["--remote-debugging-address=127.0.0.1", `--remote-debugging-port=${port}`]), "--enable-unsafe-extension-debugging", "--enable-logging=stderr", ...(options.args ?? [])]);
+  const opened = Date.now();
+  const gone = (): boolean => Date.now() > opened + 3000 && processId() === undefined;
   // Without the port, as the everyday app runs: only a window to wait for, and the checks can't use the page protocol.
   if (options.debuggingPort === false) {
-    if (await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? true : undefined, 25) === undefined) throw new Error("the test build didn't open a window");
+    const open = await waitFor<boolean>(async () => gone() ? false : (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? true : undefined, 25);
+    if (open !== true) throw new Error(open === false ? `the browser quit while it was starting${lastError()}` : "the test build didn't open a window");
     running.pid = processId();
     await Bun.sleep(1500);
     await probe({ do: "focus" });
@@ -253,8 +317,6 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   }
   // A window restored with only pinned tabs has no loaded page yet, so this asks for the port, not for pages.
   const answers = async (): Promise<boolean> => await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) }).then((reply) => reply.ok, () => false);
-  const opened = Date.now();
-  const gone = (): boolean => Date.now() > opened + 3000 && processId() === undefined;
   const ready = await waitFor<boolean>(async () => gone() ? false : (await windows()).some((window) => window.class === "Arc.BrowserWindow" || opening.length > 0 && window.class === "Arc.LittleBrowserWindow") && await answers() ? true : undefined, 25);
   if (ready === false) throw new Error(`the browser quit while it was starting${lastError()}`);
   // Right after an earlier test app was killed, the next one sometimes can't open the port. That says nothing about the
@@ -265,6 +327,16 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   await Bun.sleep(1500);
   await probe({ do: "focus" });
   await keepDownloadsHere();
+};
+
+// Whether macOS's log says that it lost what the last start() should open: it still had another app under that process ID.
+export const lostByMacOS = async (): Promise<boolean> => {
+  const text = `process == "appleeventsd" AND eventMessage BEGINSWITH "Attempted to hint an app for which we already have an app" AND eventMessage CONTAINS "pid=${running.pid} "`;
+  return await waitFor(() => {
+    const read = Bun.spawnSync(["/usr/bin/log", "show", "--last", "2m", "--style", "compact", "--predicate", text]);
+    if (!read.success) throw new Error(`macOS's log can't be read: ${read.stderr.toString().trim().slice(0, 200)}`);
+    return read.stdout.toString().includes("Attempted to hint") ? true : undefined;
+  }, 5) === true;
 };
 
 // What ArcMod logged since the last start.
@@ -404,6 +476,11 @@ export const useProfile = async (name: string): Promise<void> => {
 export const addEmptySpace = async (title: string): Promise<void> => {
   await start();
   await quit();
+  addSpaceOfSameProfile(title);
+  await start({ keepData: true });
+};
+// Only while the app isn't running.
+export const addSpaceOfSameProfile = (title: string): void => {
   const file = join(data, "StorableSidebar.json");
   const [space, pinned, unpinned] = ["LIVE-TEST-SPACE", "LIVE-TEST-PINNED", "LIVE-TEST-UNPINNED"] as const;
   const container = (id: string): Record<string, unknown> => ({ id, parentID: null, childrenIds: [], title: null, isUnread: false, createdAt: 0, data: { itemContainer: { containerType: { spaceItems: { _0: space } } } } });
@@ -417,7 +494,26 @@ export const addEmptySpace = async (title: string): Promise<void> => {
     return { ...value, spaces: [...(spaces as readonly unknown[]), space, added], items: [...(items as readonly unknown[]), pinned, container(pinned), unpinned, container(unpinned)] };
   };
   writeFileSync(file, JSON.stringify(change(JSON.parse(readFileSync(file, "utf8")))));
-  await start({ keepData: true });
+};
+// Puts this many copies of a tab beside it in the sidebar's file, each with an address of its own: `at=<mark>&` becomes `at=many0&` and so on.
+// Only while the app isn't running.
+export const addCopies = (mark: string, count: number): void => {
+  const file = join(userData, "..", "StorableSidebar.json");
+  const added = { times: 0 };
+  const change = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(change);
+    if (!isRecord(value)) return value;
+    const items = Array.isArray(value.items) ? value.items : [];
+    const model = items.find((item) => isRecord(item) && JSON.stringify(item).includes(`at=${mark}&`));
+    if (!isRecord(model)) return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, change(child)]));
+    added.times += 1;
+    const copies = Array.from({ length: count }, (_, index) => ({ ...JSON.parse(JSON.stringify(model).replaceAll(`at=${mark}&`, `at=many${index}&`)), id: crypto.randomUUID().toUpperCase() }));
+    const parents = items.map((item) => isRecord(item) && item.id === model.parentID && Array.isArray(item.childrenIds) ? { ...item, childrenIds: [...item.childrenIds, ...copies.map(({ id }) => id)] } : item);
+    return { ...value, items: [...parents, ...copies.flatMap((copy) => [copy.id, copy])] };
+  };
+  const changed = JSON.stringify(change(JSON.parse(readFileSync(file, "utf8"))));
+  if (added.times === 0) throw new Error(`the sidebar's file has no tab with at=${mark}&`);
+  writeFileSync(file, changed);
 };
 // Adds a Space called "Work" that uses this Chromium profile, as Arc saves one. Only while the app isn't running.
 export const addSpace = (profileName: string): void => {
@@ -443,9 +539,9 @@ export const addSpace = (profileName: string): void => {
   // Only what this Mac shows; the rest of the file is for Arc's sync.
   writeFileSync(file, JSON.stringify(isRecord(sidebar) ? { ...sidebar, sidebar: change(sidebar.sidebar) } : sidebar));
 };
-// Opens an address the way another app does, which Arc shows in a Little Arc window.
+// Opens addresses or files, all at once, the way another app does, which Arc shows in a Little Arc window.
 // By path: a Mac that keeps other copies of the test build (same bundle id) may hand the link to one of those.
-export const openFromOutside = (url: string): void => { output(["open", "-g", "-a", app, url]); };
+export const openFromOutside = (...what: readonly string[]): void => { output(["open", "-g", "-a", app, ...what]); };
 
 export const cleanUp = async (): Promise<void> => {
   await stop();

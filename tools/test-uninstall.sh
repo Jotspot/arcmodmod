@@ -26,7 +26,13 @@ arc_untouched() { [ -d "$B/apps/Arc.app" ] && [ -f "$L/Application Support/Arc/S
 
 box list; uninstall --dry-run
 expect "listing changes nothing" test -d "$B/apps/ArcMod.app" -a -d "$L/Application Support/ArcMod" -a ! -e "$B/agents"
-box all; uninstall --yes
+box all
+mkdir -p "$H/.local/bin" "$H/.claude/skills" "$H/.agents/skills"
+ln -s "$B/apps/ArcMod.app/Contents/Helpers/arcmod" "$H/.local/bin/arcmod"; ln -s /usr/bin/true "$H/.local/bin/arc"
+ln -s "$B/apps/ArcMod.app/Contents/Resources/skills/arcmod" "$H/.claude/skills/arcmod"; ln -s "$B/elsewhere" "$H/.agents/skills/direct-browser-use"
+uninstall --yes
+expect "the arcmod command and skill are gone" test ! -L "$H/.local/bin/arcmod" -a ! -L "$H/.claude/skills/arcmod"
+expect "links to something else stay" test -L "$H/.local/bin/arc" -a -L "$H/.agents/skills/direct-browser-use"
 expect "it works" grep -q "is uninstalled" "$B/log"
 expect "the app and its data are gone" test ! -e "$B/apps/ArcMod.app" -a ! -e "$L/Application Support/ArcMod" -a ! -e "$L/Caches/ArcMod" -a ! -e "$L/Caches/$id" -a ! -e "$L/Preferences/$id.plist" -a ! -e "$L/WebKit/$id" -a ! -e "$B/tmp/arcmod.log"
 trashed="$(echo "$H/.Trash/"*)"

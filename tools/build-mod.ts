@@ -12,7 +12,7 @@
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { hostResolverRules, servicePolicyHeader } from "./service-policy";
 import { shortcutPolicyHeader } from "./shortcut-policy";
 import { defaultArcSource, hasArcSource } from "./arc-source";
@@ -20,11 +20,14 @@ import { cloneInstalled } from "./clone-installed";
 import { engineRelease, fetchEngine } from "./fetch-engine";
 import { finalApp, installedApp, putBack, runningAt, stagedApp, swapInStagedApp } from "./build-paths";
 import { describeArgs } from "./update";
+import { buildArcmod, checkArcmod } from "./build-arcmod";
 import { buildImportApp } from "./build-import-app";
 import { verifyShippedShortcutCoverage } from "./shortcut-coverage";
 import { parseBuildOptions, previewIdentity } from "./agent-session";
 import { acquireLease } from "./agent-lease";
-import { appChanges, buildRefusal } from "./engine-gate";
+import { appChanges, buildRefusal, distributionTag, testedTogether } from "./engine-gate";
+import { chromiumBehind } from "./chromium-current";
+import { rehearsalMissing } from "./update-rehearsal/passed";
 import { writeAgentsHeader } from "./agents-files";
 import { swiftObject } from "./swift-object";
 
@@ -32,7 +35,7 @@ import { swiftObject } from "./swift-object";
 const buildLease = acquireLease("global", join(homedir(), ".arcmod", "build-locks"));
 process.on("exit", () => buildLease.release());
 const root = join(import.meta.dir, "..");
-const options = parseBuildOptions(Bun.argv.slice(2));
+const options = parseBuildOptions(Bun.argv.slice(2), Bun.argv.includes("--dist") ? distributionTag(root) : "");
 const { session } = options;
 // The everyday ArcMod, installed or --debug: both open the user's own profile.
 const EVERYDAY = session.agent === undefined && session.appName === "ArcMod" && !options.dist;
@@ -81,6 +84,10 @@ const sh = (cmd: readonly string[], opts: { quiet?: boolean } = {}): string => {
 };
 const step = (msg: string): void => console.log(`• ${msg}`);
 
+// Here and not in tools/update.ts: a release is built in a worktree of its own (tools/release-build.ts), which has none.
+step("the packages in bun.lock");
+sh([process.execPath, "install", "--frozen-lockfile", "--cwd", root], { quiet: true });
+
 const walk = (dir: string): readonly string[] =>
   readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     const p = join(dir, e.name);
@@ -123,9 +130,10 @@ step("compile mods/hello/ArcMod.m → build/ArcMod.dylib");
 sh([
   "clang", "-dynamiclib", "-arch", "arm64", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=13.0",
   "-framework", "AppKit", "-framework", "CoreServices", "-framework", "WebKit", "-framework", "QuartzCore", "-framework", "AVFoundation", "-framework", "CoreMedia", "-framework", "UniformTypeIdentifiers", "-framework", "PDFKit", "-framework", "UserNotifications", "-I", join(root, "build"), ...(options.dist ? [] : [`-DARCMOD_TOOLS=${JSON.stringify(join(root, "tools"))}`]), "-install_name", DYLIB_INSTALL, "-o", dylib,
-  join(root, "mods/hello/ArcMod.m"), join(root, "mods/local/Launch.m"), join(root, "mods/local/ServicePolicy.m"),
+  join(root, "mods/hello/ArcMod.m"), join(root, "mods/local/Launch.m"), join(root, "mods/local/ServicePolicy.m"), join(root, "mods/local/CommandLinks.m"),
   join(root, "mods/local/ShortcutPolicy.m"), join(root, "mods/local/TidyTabs.m"),
-  join(root, "mods/local/SafariStreaming.m"), join(root, "mods/local/ExtensionIconFix.m"), join(root, "mods/local/CommandBarAI.m"), join(root, "mods/local/MaxPane.m"), join(root, "mods/local/MemberCard.m"), join(root, "mods/local/CardShare.m"), join(root, "mods/local/NamePage.m"), join(root, "mods/local/SiteMenuScroll.m"), join(root, "mods/local/InstantLinks.m"), join(root, "mods/local/InstantOpenRow.m"), join(root, "mods/local/BrowseForMe.m"), join(root, "mods/local/LiveCalendar.m"), join(root, "mods/local/CalendarColors.m"), join(root, "mods/local/AskPage.m"), join(root, "mods/local/PageText.m"), join(root, "mods/local/HoverPages.m"), join(root, "mods/local/HoverShift.m"), join(root, "mods/local/AgentTools.m"), join(root, "mods/local/WarmAgent.m"), join(root, "mods/local/BrowserImport.m"), join(root, "mods/local/CustomIcon.m"), join(root, "mods/local/Onboarding.m"), join(root, "mods/local/Curtain.m"), join(root, "mods/local/ReleaseSource.m"), join(root, "mods/local/AutoPicture.m"), join(root, "mods/local/ClipImage.m"), join(root, "mods/local/UpdateCard.m"), join(root, "mods/local/LowData.m"), join(root, "mods/local/AddressNote.m"), join(root, "mods/local/Reader.m"), join(root, "mods/local/AddressRoutes.m"), join(root, "mods/local/Agents.m"), join(root, "mods/local/AgentProcesses.m"), join(root, "mods/local/AgentSidebar.m"), join(root, "mods/local/ThemeRoom.m"), join(root, "mods/local/Boosts.m"), join(root, "mods/local/GiftArc.m"), join(root, "mods/local/Notes.m"), join(root, "mods/local/Easels.m"), ...swiftObject(root),
+  join(root, "mods/local/ArcSidebar.m"), join(root, "mods/local/BrowserActions.m"),
+  join(root, "mods/local/SafariStreaming.m"), join(root, "mods/local/StreamingLayers.m"), join(root, "mods/local/ExtensionIconFix.m"), join(root, "mods/local/CommandBarAI.m"), join(root, "mods/local/MaxPane.m"), join(root, "mods/local/MemberCard.m"), join(root, "mods/local/CardShare.m"), join(root, "mods/local/NamePage.m"), join(root, "mods/local/SiteMenuScroll.m"), join(root, "mods/local/InstantLinks.m"), join(root, "mods/local/InstantOpenRow.m"), join(root, "mods/local/BrowseForMe.m"), join(root, "mods/local/LiveCalendar.m"), join(root, "mods/local/CalendarColors.m"), join(root, "mods/local/AskPage.m"), join(root, "mods/local/PageText.m"), join(root, "mods/local/HoverPages.m"), join(root, "mods/local/HoverShift.m"), join(root, "mods/local/AgentTools.m"), join(root, "mods/local/WarmAgent.m"), join(root, "mods/local/BrowserImport.m"), join(root, "mods/local/CustomIcon.m"), join(root, "mods/local/Onboarding.m"), join(root, "mods/local/Curtain.m"), join(root, "mods/local/ReleaseSource.m"), join(root, "mods/local/AutoPicture.m"), join(root, "mods/local/ClipImage.m"), join(root, "mods/local/UpdateCard.m"), join(root, "mods/local/LowData.m"), join(root, "mods/local/AddressNote.m"), join(root, "mods/local/Reader.m"), join(root, "mods/local/AddressRoutes.m"), join(root, "mods/local/Agents.m"), join(root, "mods/local/AgentProcesses.m"), join(root, "mods/local/AgentSidebar.m"), join(root, "mods/local/ThemeRoom.m"), join(root, "mods/local/Boosts.m"), join(root, "mods/local/GiftArc.m"), join(root, "mods/local/Notes.m"), join(root, "mods/local/Easels.m"), ...swiftObject(root),
 ]);
 
 // Chromium upgrades a profile in place, and an older one then drops what it can't read.
@@ -150,6 +158,17 @@ if ((EVERYDAY || options.dist) && ENGINE !== undefined) {
     installed: { engine: existsSync(current) ? engineId(current) : undefined, app: installedChanges() },
   });
   if (refusal !== undefined) throw new Error(refusal);
+}
+
+// The DMG and a direct staged distribution must both pass the tagged release checks.
+if (options.dist && options.version !== "dev") {
+  const engineTag = `${options.version}@${engineRelease.chromium}`;
+  if (engineRelease.tag !== engineTag) throw new Error(`ArcMod ${options.version} would ship Arc Engine ${engineRelease.tag}. Release Arc Engine ${engineTag} with it`);
+  if (!testedTogether(engineRelease, APP_CHANGES)) throw new Error(`resources/engine-release.json must record this tested pair: ${JSON.stringify({ sha256: engineRelease.sha256, appChanges: APP_CHANGES })}`);
+  const missing = rehearsalMissing(root);
+  if (missing !== undefined) throw new Error(missing);
+  const latest = await chromiumBehind(engineRelease.chromium);
+  if (latest) throw new Error(`Arc Engine ${engineRelease.tag} is on Chromium ${engineRelease.chromium}, behind Google's stable ${latest}. Bump Chromium before release`);
 }
 
 step(`APFS-clone app → ${relative(root, OUT)}`);
@@ -247,6 +266,22 @@ if (MOD_BUNDLE_ID === "company.thebrowser.Browser.mod") {
   buildImportApp(join(OUT, "Contents/Helpers"), join(OUT, "Contents/Resources/AppIcon.icns"));
 }
 
+// Every build has it, for the tests. Only the everyday ArcMod links it into a folder of commands (mods/hello/ArcMod.m).
+const COMMAND = join(OUT, "Contents/Helpers/arcmod");
+step("arcmod command → Contents/Helpers, its skill → Contents/Resources");
+// Always in the same folder, so that the same source gives the same program. Only one build runs at a time.
+buildArcmod(COMMAND, { folder: join(tmpdir(), "arcmod-build") });
+mkdirSync(join(OUT, "Contents/Resources/skills"), { recursive: true });
+sh(["cp", "-R", join(root, "skills/arcmod"), join(OUT, "Contents/Resources/skills/arcmod")]);
+// Of what's compiled into it (THIRD_PARTY_NOTICES.md).
+const LICENSES = join(OUT, "Contents/Resources/arcmod-licenses");
+mkdirSync(LICENSES, { recursive: true });
+const packages = join(root, "node_modules");
+sh(["cp", "-R", join(packages, "@scriptc/runtime-darwin-arm64/artifacts/licenses"), join(LICENSES, "scriptc-runtime")]);
+sh(["cp", join(packages, "@scriptc/cli-darwin-arm64/dist/LICENSE"), join(LICENSES, "scriptc.txt")]);
+sh(["cp", join(packages, "playwright-core/LICENSE"), join(LICENSES, "playwright.txt")]);
+sh(["cp", join(packages, "playwright-core/NOTICE"), join(LICENSES, "playwright-notice.txt")]);
+
 // Inside-out: loose Mach-O files that aren't a bundle's main executable, then bundles deepest first.
 // macOS recognizes an ad hoc app only by the hash of that one build, so "Always Allow" for the Keychain, and camera and
 // microphone permission, would end with every build. With a certificate they carry over. A certificate holds a person's
@@ -259,7 +294,7 @@ const signingIdentity = (): string => {
   return /\b([0-9A-F]{40}) "Apple Development: /.exec(sh(["security", "find-identity", "-v", "-p", "codesigning"], { quiet: true }))?.[1] ?? "-";
 };
 const IDENTITY = signingIdentity();
-step(`re-sign ${IDENTITY === "-" ? "ad hoc" : "with this Mac's Apple Development certificate"}, inside-out (no hardened runtime, no entitlements)`);
+step(`re-sign ${IDENTITY === "-" ? "ad hoc" : "with this Mac's Apple Development certificate"}, inside-out (no entitlements, and no hardened runtime but for arcmod)`);
 const all = walk(OUT);
 const bundles = all.filter((p) => CODE_BUNDLE.test(p) && statSync(p).isDirectory() && p !== OUT);
 const bundleMains = new Set(
@@ -270,7 +305,9 @@ const bundleMains = new Set(
 );
 const loose = all.filter((p) => !bundleMains.has(p) && !p.startsWith(exe) && isMachO(p));
 const ordered = [...loose.toSorted((a, b) => depth(b) - depth(a)), ...bundles.toSorted((a, b) => depth(b) - depth(a)), OUT];
-const sign = (p: string): void => void sh(["codesign", "--force", "--sign", IDENTITY, "--timestamp=none", p], { quiet: true });
+// Arc Engine can let this one program in without asking, whoever starts it. The hardened runtime keeps macOS from loading
+// anyone else's library into it.
+const sign = (p: string): void => void sh(["codesign", "--force", "--sign", IDENTITY, "--timestamp=none", ...(p === COMMAND ? ["--options", "runtime"] : []), p], { quiet: true });
 ordered.forEach((p) => {
   sign(p);
   console.log(`  signed ${relative(OUT, p) || "ArcMod.app"}`);
@@ -278,6 +315,7 @@ ordered.forEach((p) => {
 
 step("verify");
 sh(["codesign", "--verify", "--deep", "--strict", OUT], { quiet: true });
+checkArcmod(COMMAND);
 const loads = sh(["otool", "-L", exe]).split("\n").filter((l) => l.includes("ArcMod"));
 console.log(`  codesign --verify --deep --strict: ok\n  ${loads.join("\n  ").trim()}`);
 if (options.stageOnly) {

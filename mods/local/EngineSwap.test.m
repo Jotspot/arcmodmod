@@ -23,6 +23,7 @@
 @end
 static BOOL gEnginePlays; // the engine's own FairPlay, for the test site
 @implementation ArcWebContents
++ (NSArray *)arcmodFairPlayServices { return gEnginePlays ? @[@"127.0.0.1"] : @[]; }
 + (BOOL)arcmodPlaysFairPlay:(NSURL *)url { return gEnginePlays && [url.host isEqual:@"127.0.0.1"]; }
 - (void)focusPage {}
 - (void)close {}
@@ -57,7 +58,7 @@ int main(void) {
 	@autoreleasepool {
 		[NSApplication sharedApplication];
 		[NSUserDefaults.standardUserDefaults removePersistentDomainForName:NSBundle.mainBundle.bundleIdentifier];
-		NSArray *first = ArcModSafariStreamingSites();
+		ArcModServiceState *(^state)(NSString *) = ^(NSString *site) { return [ArcModLayers() stateOf:site fairPlay:gEnginePlays safari:YES]; };
 		ArcModInstallSafariStreaming();
 		Check(ArcModSafariStreamingOn(), @"available with the engine's classes");
 		NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 900, 600) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
@@ -71,7 +72,7 @@ int main(void) {
 		Turn();
 		Check(HasWebKit(large) && large.muted == NO, @"the larger side of a split view moves to WebKit");
 		Check([large.script containsString:@"pause"], @"what Chromium was playing is paused");
-		Check([ArcModSafariStreamingSites() containsObject:@"127.0.0.1"], @"the site is remembered");
+		Check(state(@"127.0.0.1").layer == ArcModLayerSafari && state(@"127.0.0.1").why == ArcModLayerPicked, @"the site is remembered");
 		Check(ArcModEngineInFront(window) == ArcModEngineWebKit, @"the page in front is WebKit's now");
 		small.url = [NSURL URLWithString:@"http://127.0.0.1:9/c"];
 		Turn();
@@ -79,14 +80,14 @@ int main(void) {
 		ArcModSwapEngine(window);
 		Turn();
 		Check(!HasWebKit(large) && !HasWebKit(small), @"back to Chromium, in both tabs");
-		Check([ArcModSafariStreamingSites() isEqual:first], @"only that site left the list");
+		Check(![ArcModLayers() recordFor:@"127.0.0.1"], @"nothing is kept about it");
 		Check(ArcModEngineInFront(window) == ArcModEngineChromium, @"it can be swapped again");
 		// A site the engine plays itself, such as Netflix with v0.3.0.
-		ArcModSetSafariStreamingSites(@"netflix.com spotify.com 127.0.0.1");
 		gEnginePlays = YES;
+		ArcModPickLayer(ArcModLayerFairPlay, @"127.0.0.1");
 		large.url = small.url = [NSURL URLWithString:@"http://127.0.0.1:9/d"];
 		Turn();
-		Check(!HasWebKit(large) && !HasWebKit(small), @"with FairPlay in the tab, a site on the list stays in Chromium");
+		Check(!HasWebKit(large) && !HasWebKit(small), @"with FairPlay in the tab, a service stays in Chromium");
 		ArcModSwapEngine(window);
 		Turn();
 		large.url = [NSURL URLWithString:@"http://127.0.0.1:9/e"];
@@ -95,9 +96,9 @@ int main(void) {
 		Check(HasWebKit(large) && HasWebKit(small), @"swapping it by hand wins, also for the next page and other tabs");
 		ArcModSwapEngine(window);
 		Turn();
-		Check(!HasWebKit(large) && !HasWebKit(small) && [ArcModSafariStreamingSites() containsObject:@"127.0.0.1"], @"swapping back returns to FairPlay in the tab, and it stays on the list");
+		Check(!HasWebKit(large) && !HasWebKit(small) && state(@"127.0.0.1").layer == ArcModLayerFairPlay, @"swapping back returns to FairPlay in the tab");
 		gEnginePlays = NO;
-		ArcModSetSafariStreamingSites(@"netflix.com spotify.com");
+		ArcModPickLayer(ArcModLayerNone, @"127.0.0.1");
 		large.url = small.url = [NSURL URLWithString:@"http://127.0.0.1:9/a"];
 		Turn();
 		large.nativeView.hidden = small.nativeView.hidden = YES;

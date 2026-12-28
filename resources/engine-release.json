@@ -1,7 +1,7 @@
 {
-  "tag": "v0.3.0@159.0.8154.113",
+  "tag": "v0.4.0@159.0.8154.113",
   "chromium": "159.0.8154.113",
-  "url": "https://github.com/CryogenicPlanet/arc-engine/releases/download/v0.3.0%40159.0.8154.113/ArcCore-159.0.8154.113-arm64.zip",
-  "sha256": "e7ad3ca8aebb0fd8dffaced31c1666b9113f18783ecc52d985ed108a782de449",
-  "tested": { "sha256": "e7ad3ca8aebb0fd8dffaced31c1666b9113f18783ecc52d985ed108a782de449", "appChanges": "e85a33995a005e01" }
+  "url": "https://github.com/CryogenicPlanet/arc-engine/releases/download/v0.4.0%40159.0.8154.113/ArcCore-159.0.8154.113-arm64.zip",
+  "sha256": "8aa73f018513b0de3bc3a547affc03c1990b2b577817e258d9c5ecb3a2bee391",
+  "tested": { "sha256": "8aa73f018513b0de3bc3a547affc03c1990b2b577817e258d9c5ecb3a2bee391", "appChanges": "38df5b2c95ff04a3" }
 }

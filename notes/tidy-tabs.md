@@ -86,7 +86,7 @@ Arc picks one by length and sets it as the tab's name. A tab that already has a 
   gives plain links, which is why it was only seen on a new install. A GET without cookies is answered with a 302 to the page (0.05-0.35 s; a HEAD isn't), so the page's answer to
   Arc gets that address. If the pointer moved on meanwhile, Arc hears "no link". Test: `mods/local/HoverShift.test.m`. Seen with 8 of 8 real links (2026-12-28), not yet in the running app.
 - **The "Instant Open" row** (`mods/local/InstantOpenRow.m`) can be hidden: the gear beside Instant Links' switch in Settings → Max. The patch at `0x102b1b190` in
-  `InstantLinksCandidateProvider` asks `ArcModShouldShowInstantOpenRow` through a short bridge in the empty end of `__TEXT` (`0x104153d00`), and takes Arc's own way
+  `InstantLinksCandidateProvider` asks `ArcModShouldShowInstantOpenRow` through a short bridge in the empty end of `__TEXT` (`0x104153280`), and takes Arc's own way
   out for "no suggestion" (`0x102b1b3a8`). So nothing is hidden after the fact, and Shift-Return still works. Written by Codex, except the button's place: SwiftUI gives
   no accessibility tree without a client, so the row is known by Arc's fixed order (Tidy Tabs, Instant Links, …; `0x101ffb600`).
 - **Google Calendar's hover preview** (`mods/local/LiveCalendar.m`) shows the events of all calendars; seen working in the app. Three things stood in the way:

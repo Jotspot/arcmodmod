@@ -9,6 +9,13 @@
 #import <objc/runtime.h>
 #import "entry-probe.h"
 
+@protocol TestBoosts
+- (void)registerStylesheet:(NSString *)source withIdentifier:(NSString *)identifier forHostPattern:(NSString *)host;
+- (void)registerScript:(NSString *)source withIdentifier:(NSString *)identifier forHostPattern:(NSString *)host;
+- (void)unregisterStylesheet:(NSString *)identifier;
+- (void)unregisterScript:(NSString *)identifier;
+@end
+
 // The probe's execute javascript command, and the answer Arc gave it.
 static NSScriptCommand *javascriptCommand;
 static NSDictionary *javascriptAnswer;
@@ -101,8 +108,44 @@ static BOOL isActive(id self, SEL command) { return YES; }
 static NSWindow *focused(id self, SEL command) { return focusedWindow; }
 static BOOL isMain(NSWindow *self, SEL command) { return self == mainWindow; }
 static NSWindow *mainOne(id self, SEL command) { return mainWindow; }
-static void replace(Class owner, SEL selector, IMP implementation) {
-  method_setImplementation(class_getInstanceMethod(owner, selector), implementation);
+static IMP replace(Class owner, SEL selector, IMP implementation) {
+  return method_setImplementation(class_getInstanceMethod(owner, selector), implementation);
+}
+// The window that AppKit gives the keyboard to, also after focusWindow() says another one.
+static NSWindow *(*realKeyWindow)(id, SEL);
+static NSWindow *windowWithKeys(void) { return realKeyWindow ? realKeyWindow(NSApp, @selector(keyWindow)) : NSApp.keyWindow; }
+// Puts the answers above in place of AppKit's own, or AppKit's back.
+static void replaceFocus(BOOL on) {
+  static BOOL replaced;
+  static IMP own[5];
+  if (on == replaced) return;
+  Class owners[] = {NSWindow.class, NSWindow.class, NSApplication.class, NSApplication.class, NSApplication.class};
+  SEL names[] = {@selector(isKeyWindow), @selector(isMainWindow), @selector(isActive), @selector(keyWindow), @selector(mainWindow)};
+  IMP ours[] = {(IMP)isFocused, (IMP)isMain, (IMP)isActive, (IMP)focused, (IMP)mainOne};
+  // With notice, as in focusWindow().
+  for (NSString *key in @[@"keyWindow", @"mainWindow"]) [NSApp willChangeValueForKey:key];
+  for (int i = 0; i < 5; i++) {
+    IMP was = replace(owners[i], names[i], on ? ours[i] : own[i]);
+    if (on) own[i] = was;
+  }
+  realKeyWindow = on ? (NSWindow *(*)(id, SEL))own[3] : NULL;
+  for (NSString *key in @[@"keyWindow", @"mainWindow"]) [NSApp didChangeValueForKey:key];
+  replaced = on;
+}
+// A new browser window comes to the front of an app that is active. In the background macOS sometimes leaves it behind the
+// others, and then AppleScript's "front window" is another one. A window that's put behind another on purpose stays there.
+static void (*showInFront[2])(NSWindow *, SEL, id);
+static void (*orderWindow)(NSWindow *, SEL, NSWindowOrderingMode, NSInteger);
+static BOOL putBehind;
+static void noteOrder(NSWindow *self, SEL command, NSWindowOrderingMode place, NSInteger other) {
+  if (place == NSWindowBelow && other > 0) putBehind = YES;
+  orderWindow(self, command, place, other);
+}
+static void showAsActive(NSWindow *self, SEL command, id sender) {
+  BOOL shown = self.visible;
+  putBehind = NO;
+  showInFront[command == @selector(orderFront:)](self, command, sender);
+  if (!shown && self.visible && !putBehind && [NSStringFromClass(self.class) isEqual:@"Arc.BrowserWindow"]) [self orderFrontRegardless];
 }
 // The first view of this kind on screen, in or under this one.
 static id shownView(NSView *view, BOOL (^wanted)(NSView *)) {
@@ -133,11 +176,10 @@ static BOOL focusWindow(NSString *wanted) {
   mainWindow = focusedWindow.sheetParent ?: (focusedWindow.canBecomeMainWindow ? focusedWindow : browser);
   static dispatch_once_t once;
   dispatch_once(&once, ^{
-    replace(NSWindow.class, @selector(isKeyWindow), (IMP)isFocused);
-    replace(NSWindow.class, @selector(isMainWindow), (IMP)isMain);
-    replace(NSApplication.class, @selector(isActive), (IMP)isActive);
-    replace(NSApplication.class, @selector(keyWindow), (IMP)focused);
-    replace(NSApplication.class, @selector(mainWindow), (IMP)mainOne);
+    replaceFocus(YES);
+    orderWindow = (void (*)(NSWindow *, SEL, NSWindowOrderingMode, NSInteger))method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(orderWindow:relativeTo:)), (IMP)noteOrder);
+    showInFront[0] = (void (*)(NSWindow *, SEL, id))method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(makeKeyAndOrderFront:)), (IMP)showAsActive);
+    showInFront[1] = (void (*)(NSWindow *, SEL, id))method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(orderFront:)), (IMP)showAsActive);
   });
   for (NSString *key in @[@"keyWindow", @"mainWindow"]) [NSApp didChangeValueForKey:key];
   [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
@@ -437,21 +479,60 @@ static NSView *navigationButton(NSString *name) {
   return ivar ? object_getIvar(bar, ivar) : nil;
 }
 
+// Observe only the kind of offer and accept the synthetic login through Arc's usual request.
+// Like Arc Engine's save-offers-accept-driver, this never reads a username or password.
+static id loginOffer;
+static void (*submitLogin)(id, SEL, id, id);
+static void rememberLogin(id self, SEL command, id contents, id offer) {
+  submitLogin(self, command, contents, offer);
+  loginOffer = offer;
+}
+
 static NSDictionary *answer(NSDictionary *request) {
   NSString *action = request[@"do"];
   NSDictionary *fromEngineProbe = engineAnswer(request);
   if (fromEngineProbe) return fromEngineProbe;
   NSDictionary *entry = entryAnswer(request);
   if (entry) return entry;
+  if ([action isEqual:@"loginOffer"]) {
+    if (!submitLogin) {
+      Method method = class_getInstanceMethod(NSClassFromString(@"_TtC3ADK18WebContentChromium"), NSSelectorFromString(@"webContents:didSubmitCredentials:"));
+      if (!method) return @{};
+      submitLogin = (void (*)(id, SEL, id, id))method_setImplementation(method, (IMP)rememberLogin);
+    }
+    if (!loginOffer) return @{};
+    BOOL update = ((BOOL (*)(id, SEL))objc_msgSend)(loginOffer, NSSelectorFromString(@"isUpdate"));
+    if ([request[@"save"] boolValue] && !update) {
+      ((void (*)(id, SEL))objc_msgSend)(loginOffer, NSSelectorFromString(@"save"));
+      loginOffer = nil;
+    }
+    return @{@"kind": update ? @"update" : @"save"};
+  }
+  // "covered": how much of the window's content is behind its title bar.
   if ([action isEqual:@"windows"]) {
     NSMutableArray *windows = [NSMutableArray new];
     for (NSWindow *window in NSApp.windows) {
       if (!window.visible || window.frame.size.width < 20 || window.alphaValue == 0) continue;
       [windows addObject:@{@"number": @(window.windowNumber), @"class": NSStringFromClass(window.class), @"title": window.title ?: @"",
-        @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"attached": @(window.sheetParent != nil || window.parentWindow != nil),
-        @"fullScreen": @((window.styleMask & NSWindowStyleMaskFullScreen) != 0)}];
+        @"x": @(window.frame.origin.x), @"y": @(window.frame.origin.y), @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"parent": @(window.sheetParent.windowNumber), @"attached": @(window.sheetParent != nil || window.parentWindow != nil),
+        @"fullScreen": @((window.styleMask & NSWindowStyleMaskFullScreen) != 0),
+        @"onSpace": @(window.onActiveSpace), @"key": @(window == windowWithKeys()),
+        @"covered": @(window.titlebarAppearsTransparent && window.titleVisibility == NSWindowTitleHidden ? 0 : NSMaxY(window.contentView.frame) - NSMaxY(window.contentLayoutRect))}];
     }
     return @{@"windows": windows};
+  }
+  // Each screen without its menu bar and Dock, in the coordinates of "windows". "switches": how often macOS went to another
+  // space since this was first asked.
+  if ([action isEqual:@"screens"]) {
+    static NSInteger switches = 0;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) { switches++; }]; });
+    NSMutableArray *screens = [NSMutableArray new];
+    for (NSScreen *screen in NSScreen.screens) {
+      NSRect area = screen.visibleFrame;
+      [screens addObject:@{@"x": @(area.origin.x), @"y": @(area.origin.y), @"width": @(area.size.width), @"height": @(area.size.height)}];
+    }
+    return @{@"screens": screens, @"switches": @(switches)};
   }
   // How many windows macOS takes the app to have: AppKit's own answers (Dock clicks, quitting after the last window), the
   // Window menu, and the ones that apps which share windows would list.
@@ -520,15 +601,26 @@ static NSDictionary *answer(NSDictionary *request) {
     [iconLog removeAllObjects];
     return @{@"icons": seen};
   }
-  // Sends a menu command to one window, such as openInCurrentSpace: to the Little Arc window.
+  // Sends a menu command to one window, such as openInCurrentSpace: to the Little Arc window. With `number`, to that one.
   if ([action isEqual:@"send"]) {
     SEL command = NSSelectorFromString(request[@"command"]);
     for (NSWindow *window in NSApp.windows.copy) {
-      if (!window.visible || ![NSStringFromClass(window.class) isEqual:request[@"window"]]) continue;
+      if (!window.visible || ![NSStringFromClass(window.class) isEqual:request[@"window"]] || (request[@"number"] && window.windowNumber != [request[@"number"] integerValue])) continue;
       NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"" action:command keyEquivalent:@""];
-      return @{@"sent": @([NSApp sendAction:command to:window from:item] || [window tryToPerform:command with:item])};
+      // Its controller has most of Arc's commands. To the window itself, AppKit would send one it doesn't have, and throw.
+      return @{@"sent": @([window tryToPerform:command with:item])};
     }
     return @{@"sent": @NO};
+  }
+  if ([action isEqual:@"place"]) {
+    for (NSWindow *window in NSApp.windows) {
+      if (!window.visible || ![NSStringFromClass(window.class) isEqual:request[@"window"]]) continue;
+      [window setFrame:NSMakeRect([request[@"x"] doubleValue], [request[@"y"] doubleValue], [request[@"width"] doubleValue], [request[@"height"] doubleValue]) display:YES];
+      // Arc saves the size when a person's resize ends.
+      if ([window respondsToSelector:NSSelectorFromString(@"windowDidEndLiveResize")]) ((void (*)(id, SEL))objc_msgSend)(window, NSSelectorFromString(@"windowDidEndLiveResize"));
+      return @{@"placed": @YES};
+    }
+    return @{@"placed": @NO};
   }
   if ([action isEqual:@"clipboard"]) {
     NSPasteboard *board = testPasteboard(nil, nil);
@@ -576,6 +668,40 @@ static NSDictionary *answer(NSDictionary *request) {
     for (id one in allPages.allObjects) if ([[[one valueForKey:@"url"] description] containsString:request[@"page"]]) page = one;
     if (request[@"muted"]) [page setValue:request[@"muted"] forKey:@"muted"];
     return page ? @{@"audible": [page valueForKey:@"audible"], @"muted": [page valueForKey:@"muted"]} : @{};
+  }
+  // Use the same profile service as the app. Only the two fixed loopback fixtures can be registered.
+  if ([action isEqual:@"boosts"]) {
+    for (id page in allPages.allObjects) {
+      if (![[[page valueForKey:@"url"] description] isEqual:request[@"page"]]) continue;
+      if (![page respondsToSelector:NSSelectorFromString(@"arcmodBrowserContext")]) return @{};
+      id<TestBoosts> effects = [[page valueForKey:@"arcmodBrowserContext"] valueForKey:@"effects"];
+      if (!effects) return @{};
+      for (NSString *host in @[@"127.0.0.1", @"localhost"]) {
+        NSString *marker = [host isEqual:@"localhost"] ? @"B" : @"A";
+        NSString *identifier = [@"arcmod-test-" stringByAppendingString:marker];
+        if ([request[@"edit"] boolValue]) {
+          if (![marker isEqual:@"A"]) continue;
+          marker = @"C"; // Replace both sources under A's existing identifier.
+        }
+        if ([request[@"enable"] boolValue]) {
+          [effects registerStylesheet:[NSString stringWithFormat:@":root{--test-boost:%@!important}", marker]
+                       withIdentifier:identifier forHostPattern:host];
+          [effects registerScript:[NSString stringWithFormat:@"document.documentElement.dataset.testBoost=(document.documentElement.dataset.testBoost||'')+'%@'", marker]
+                   withIdentifier:identifier forHostPattern:host];
+        } else {
+          [effects unregisterScript:identifier];
+          [effects unregisterStylesheet:identifier];
+        }
+      }
+      return @{@"done": @YES};
+    }
+    return @{};
+  }
+  // What the engine last told the app about typing or clicking on a page.
+  if ([action isEqual:@"inputEvent"]) {
+    id page = nil;
+    for (id one in allPages.allObjects) if ([[[one valueForKey:@"url"] description] containsString:request[@"page"]]) page = one;
+    return @{@"event": [page valueForKey:@"inputEvent"] ?: @""};
   }
   // What this app itself tells macOS is playing.
   if ([action isEqual:@"now playing"]) {
@@ -662,6 +788,24 @@ static NSDictionary *answer(NSDictionary *request) {
       if (window.visible && [window.title isEqual:request[@"window"]] && (pressButton(window, request[@"title"], 0) || clickButton(window.contentView, request[@"title"]))) return @{@"pressed": @YES};
     return @{@"pressed": @NO};
   }
+  // The services that the engine can play with FairPlay, and those that the app has a row for.
+  if ([action isEqual:@"services"]) {
+    NSArray *(*engine)(void) = dlsym(RTLD_DEFAULT, "ArcModFairPlayServices");
+    id (*app)(void) = dlsym(RTLD_DEFAULT, "ArcModLayers");
+    return engine && app ? @{@"engine": engine(), @"app": [app() valueForKey:@"services"]} : @{};
+  }
+  // What the menu of a service in Settings does: 0 automatic, 1 normal tab, 2 as Safari, 3 Safari's engine.
+  if ([action isEqual:@"pick way"]) {
+    void (*pick)(NSInteger, NSString *) = dlsym(RTLD_DEFAULT, "ArcModPickLayer");
+    if (pick) pick([request[@"way"] integerValue], request[@"service"]);
+    return @{@"picked": @(pick != NULL)};
+  }
+  // The switch for Safari's engine in Settings.
+  if ([action isEqual:@"safari engine"]) {
+    void (*set)(BOOL) = dlsym(RTLD_DEFAULT, "ArcModSetSafariStreamingOn");
+    if (set) set([request[@"on"] boolValue]);
+    return @{@"set": @(set != NULL)};
+  }
   // Makes a Chromium profile with the call that Arc makes. The engine doesn't look at the object it's sent to.
   if ([action isEqual:@"makeProfile"]) {
     static NSString *folder;
@@ -681,9 +825,48 @@ static NSDictionary *answer(NSDictionary *request) {
       if (!window.visible || (request[@"window"] ? ![name isEqual:request[@"window"]] : [name isEqual:@"Arc.BrowserWindow"])) continue;
       NSMutableArray *found = [NSMutableArray new];
       listControls(window, found, 0);
-      [all addObject:@{@"window": name, @"title": window.title ?: @"", @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"controls": found}];
+      [all addObject:@{@"window": name, @"title": window.title ?: @"", @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"onReturn": window.defaultButtonCell.title ?: @"", @"focusFirst": [window.initialFirstResponder isKindOfClass:NSButton.class] ? ((NSButton *)window.initialFirstResponder).title : @"", @"controls": found}];
     }
     return @{@"windows": all};
+  }
+  // Each browser window's command bar: whether it's open, and what is typed. With `text`, types that in the open one.
+  if ([action isEqual:@"commandBars"]) {
+    NSMutableArray *bars = [NSMutableArray new];
+    for (NSWindow *window in NSApp.windows) {
+      if (!window.visible || ![NSStringFromClass(window.class) isEqual:@"Arc.BrowserWindow"]) continue;
+      // The sidebar's address field is one of the same class.
+      NSView *bar = shownView(window.contentView, ^BOOL(NSView *view) { return [NSStringFromClass(view.class) isEqual:@"CommandBar.CommandBarView"]; });
+      NSTextField *field = shownView(bar, ^BOOL(NSView *view) { return [NSStringFromClass(view.class) isEqual:@"CommandBar.CommandBarTextField"]; });
+      if (field && !field.currentEditor && request[@"text"]) [window makeFirstResponder:field];
+      NSTextView *editor = (NSTextView *)field.currentEditor;
+      if (request[@"text"]) [editor insertText:request[@"text"] replacementRange:NSMakeRange(0, editor.string.length)];
+      [bars addObject:@{@"number": @(window.windowNumber), @"open": bar ? @YES : @NO, @"text": (editor ? editor.string : field.stringValue) ?: @""}];
+    }
+    return @{@"bars": bars};
+  }
+  // With `on`, starts to measure how long the main thread keeps others waiting. Without, the longest wait since then, in milliseconds.
+  if ([action isEqual:@"longestWait"]) {
+    static _Atomic BOOL measures;
+    static double longest;
+    if (![request[@"on"] boolValue]) { measures = NO; return @{@"longest": @(longest * 1000)}; }
+    longest = 0;
+    measures = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+      while (measures) {
+        CFAbsoluteTime asked = CFAbsoluteTimeGetCurrent();
+        dispatch_sync(dispatch_get_main_queue(), ^{ longest = MAX(longest, CFAbsoluteTimeGetCurrent() - asked); });
+        usleep(1000);
+      }
+    });
+    return @{};
+  }
+  // With `on`, the items of menus that nobody opened do nothing, as if Arc ignored them.
+  if ([action isEqual:@"deafMenus"]) {
+    static IMP real;
+    Method perform = class_getInstanceMethod(NSMenu.class, @selector(performActionForItemAtIndex:));
+    if ([request[@"on"] boolValue] && !real) real = method_setImplementation(perform, imp_implementationWithBlock(^(__unused id menu, __unused NSInteger index) {}));
+    else if (![request[@"on"] boolValue] && real) { method_setImplementation(perform, real); real = NULL; }
+    return @{};
   }
   // Puts text in the field with the keyboard, as an input method does. No keystrokes.
   if ([action isEqual:@"type"]) {
@@ -736,6 +919,18 @@ static NSDictionary *answer(NSDictionary *request) {
     id answers = [NSApp targetForAction:NSSelectorFromString(@"copyAction:") to:nil from:nil];
     return @{@"focused": @(took), @"window": NSStringFromClass(focusedWindow.class), @"keyboard": NSStringFromClass(focusedWindow.firstResponder.class) ?: @"", @"copy": answers ? NSStringFromClass([answers class]) : @"nothing"};
   }
+  // With `on`, AppKit itself says who has the focus.
+  if ([action isEqual:@"ownFocus"]) {
+    replaceFocus(![request[@"on"] boolValue]);
+    return @{@"replaced": realKeyWindow ? @YES : @NO};
+  }
+  // A person's click in the page of a split that doesn't have the keyboard, near its right edge.
+  if ([action isEqual:@"clickOtherPage"]) {
+    NSWindow *window = browserWindow();
+    NSView *page = shownView(window.contentView, ^BOOL(NSView *view) { return [NSStringFromClass(view.class) isEqual:@"RenderWidgetHostViewCocoa"] && view != window.firstResponder; });
+    if (page) clickAt(window, [page convertPoint:NSMakePoint(NSMaxX(page.bounds) - 30, NSMidY(page.bounds)) toView:nil], NO, 0);
+    return @{@"clicked": @(page != nil)};
+  }
   if ([action isEqual:@"safariData"]) {
     if (@available(macOS 14.0, *)) return safariData(request);
     return @{@"old": @YES};
@@ -758,10 +953,17 @@ static NSDictionary *answer(NSDictionary *request) {
       return @{@"number": @(window.windowNumber)};
     }
   }
+  if ([action isEqual:@"restore"]) {
+    for (NSWindow *window in NSApp.windows) if (window.miniaturized) [window deminiaturize:nil];
+    return @{@"restored": @YES};
+  }
+  if ([action isEqual:@"savePanel"]) [[NSSavePanel savePanel] beginSheetModalForWindow:browserWindow() completionHandler:^(__unused NSModalResponse answer) {}];
   if ([action isEqual:@"dismiss"]) dismissDialogs();
   return callbackAnswer(request);
 }
 
+// Nothing here may start a thread, such as the first use of NSMenu, which asks for settings. The engine takes the system's
+// memory zone away for a moment after this, and a thread that frees memory then ends the app.
 __attribute__((constructor)) static void start(void) {
   folder = NSProcessInfo.processInfo.environment[@"ARCMOD_PROBE"];
   // macOS tools that Chromium runs refuse a library like this one, and each refusal would look like a crash.
@@ -769,10 +971,11 @@ __attribute__((constructor)) static void start(void) {
   // Chromium's helper processes inherit the library; only the browser itself may use it.
   if (!folder || ![NSProcessInfo.processInfo.processName isEqual:@"Arc"]) return;
   method_setImplementation(class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard)), (IMP)testPasteboard);
-  replace(NSMenu.class, NSSelectorFromString(@"_popUpContextMenu:withEvent:forView:withFont:"), (IMP)popUpContextMenu);
   // Before the app's own code runs: Arc asks for them as soon as its network process connects.
   watchTopSites();
   NSTimer *timer = [NSTimer timerWithTimeInterval:.05 repeats:YES block:^(NSTimer *ignored) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ replace(NSMenu.class, NSSelectorFromString(@"_popUpContextMenu:withEvent:forView:withFont:"), (IMP)popUpContextMenu); });
     logFavicons();
     NSString *inbox = [folder stringByAppendingPathComponent:@"in"];
     NSData *data = [NSData dataWithContentsOfFile:inbox];

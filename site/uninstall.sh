@@ -2,7 +2,7 @@
 # Takes ArcMod off this Mac, with everything it keeps here:
 #   curl -fsSL https://github.com/Jotspot/arcmodmod/releases/latest/download/uninstall.sh | bash
 # It lists what it found and asks first. Nothing is deleted: it all goes to the Trash, in one folder, so it can be put back.
-#   --keep-data   only the app and its entry in your agents' settings; tabs, history, notes and settings stay
+#   --keep-data   only the app, its command and its entry in your agents' settings; tabs, history, notes and settings stay
 #   --dry-run     only list
 #   --yes         don't ask
 # To pass one of these to the line above, end it with: bash -s -- --keep-data
@@ -57,12 +57,23 @@ if [[ "$count" =~ ^[0-9]+$ ]]; then
   done
 fi
 
+# The arcmod command and its skill are links into the app, in folders of commands and of the agents' skills. Links to anything else stay.
+links=()
+for app in ${found[@]+"${found[@]}"}; do
+  case "$app" in *.app) ;; *) continue ;; esac
+  for link in {/usr/local/bin,/opt/homebrew/bin,"$HOME/.local/bin"}/{arcmod,arc} "$HOME/.claude/skills/arcmod" "$HOME/.agents/skills/direct-browser-use" "$HOME/.codex/skills/arcmod"; do
+    [ -L "$link" ] || continue
+    case "$(readlink "$link")" in "$app/Contents/"*) links+=("$link") ;; esac
+  done
+done
+
 if [ ${#found[@]} -eq 0 ] && [ ${#agents[@]} -eq 0 ]; then echo "$NAME isn't on this Mac."; exit 0; fi
 echo "This moves to the Trash:"
 for item in ${found[@]+"${found[@]}"}; do
   printf '  %6s  %s\n' "$(du -sh "$item" 2>/dev/null | cut -f1 | tr -d ' ')" "${item/#$HOME/~}"
 done
 for agent in ${agents[@]+"${agents[@]}"}; do echo "and takes ArcMod's browser tools out of $agent's settings"; done
+for link in ${links[@]+"${links[@]}"}; do echo "and removes the link ${link/#$HOME/~}"; done
 if [ -z "$keep" ]; then echo "That's everything in $NAME: its tabs, history, passwords, extensions, notes, Boosts and settings."; fi
 [ -z "$dry" ] || exit 0
 
@@ -78,6 +89,9 @@ for agent in ${agents[@]+"${agents[@]}"}; do
   if [ "$agent" = claude ]; then remove=(claude mcp remove -s user arcmod); else remove=("$agent" mcp remove arcmod); fi
   "${remove[@]}" >/dev/null 2>&1 < /dev/null || left+=("${remove[*]}")
 done
+
+stuck=()
+for link in ${links[@]+"${links[@]}"}; do rm -f "$link" 2>/dev/null || stuck+=("$link"); done
 
 trash="$HOME/.Trash/$NAME, uninstalled $(date '+%Y-%m-%d %H.%M.%S')"
 failed=()
@@ -98,6 +112,7 @@ fi
 if [ -n "${TMPDIR:-}" ]; then rm -rf "${TMPDIR%/}"/arcmod.log "${TMPDIR%/}"/arcmod-update-*.log "${TMPDIR%/}"/ArcModWarm-*; fi
 
 for item in ${failed[@]+"${failed[@]}"}; do echo "Couldn't be moved: ${item/#$HOME/~}"; done
+for link in ${stuck[@]+"${stuck[@]}"}; do echo "That link is in a folder this can't change. Run this yourself: sudo rm $link"; done
 for command in ${left[@]+"${left[@]}"}; do echo "Couldn't change your agent's settings. Run this yourself: $command"; done
 if [ ${#failed[@]} -gt 0 ]; then exit 1; fi
 echo "$NAME is uninstalled. To be rid of it for good, empty the Trash."

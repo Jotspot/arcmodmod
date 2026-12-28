@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Arc 1.168.0 (88413), arm64: suppress the account onboarding window without
 // manufacturing an AuthSession or changing any authentication result.
-// Also enables local window/URL routing and restores single Little Arc reuse.
+// Also enables local window/URL routing and keeps one Little Arc for links opened one at a time.
 // Performance: compact Storable JSON and initialize LaunchDarkly offline.
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ import { readerRowPatches } from "./reader-row-patch";
 import { updateCardPatches } from "./update-card-patch";
 import { calendarColorBridge, calendarColorBridgeAddress, calendarColorSites } from "./calendar-color-bridge";
 import { savedIconsBridge, savedIconsBridgeAddress, savedIconsOriginal, savedIconsReplacement, savedIconsSite } from "./saved-icons-bridge";
-import { littleArcBridge, littleArcBridgeAddress, littleArcOriginal, littleArcSiteReplacement } from "./little-arc-bridge";
+import { littleArcBridge, littleArcBridgeAddress, littleArcDecisionOriginal, littleArcDecisionReplacement, littleArcDecisionSite, littleArcReplaceOriginal, littleArcReplaceReplacement, littleArcReplaceSite, littleArcCloseOriginal, littleArcCloseReplacement, littleArcCloseSite, littleArcFrameOriginal, littleArcFrameReplacement, littleArcFrameSite } from "./little-arc-bridge";
 
 type Patch = { readonly address: bigint; readonly original: Buffer; readonly replacement: Buffer; /** Replacements that older versions left, which can be replaced too. */ readonly earlier?: readonly Buffer[] };
 const onboarding = Buffer.from("f44fbea9fd7b01a9fd430091f40300aaf30308aadbf7fc9700010036000080d23125fd97081480b9886a68381f010071e8079f1a020000142800805268020039fd7b41a9f44fc2a8c0035fd6", "hex");
@@ -45,12 +45,6 @@ const windowInstructions = [
 ];
 const localWindow = Buffer.alloc(windowInstructions.length * 4);
 windowInstructions.forEach((instruction, i) => localWindow.writeUInt32LE(instruction, i * 4));
-// Keep the WindowStyle.little check; then a bridge (tools/little-arc-bridge.ts) either accepts any Little Arc
-// (ArcMod's default, one Little Arc) or runs Arc's own same-hostname/entry-point check when
-// ARCMOD_LITTLE_ARC_PER_LINK is set. Arc's existing session and navigation path does the reuse.
-const littleArc = Buffer.from("e1031aaa10c72c941f0400718103005442bfff90" + littleArcOriginal.subarray(4).toString("hex"), "hex");
-const settableLittleArc = Buffer.from(littleArc);
-settableLittleArc.set(littleArcSiteReplacement, 16);
 // A user-opened URL must be routed even without an account. Keep the original
 // Optional<AuthSession> cleanup, then enter native local URL routing.
 const externalURL = Buffer.from("011802f021002d9142a301f042803991e00314aad05ef99760000014", "hex");
@@ -284,7 +278,7 @@ const browseSearch = Buffer.from("d90f0034f70315aaf80300aae00315aa", "hex");
 const localBrowseSearch = Buffer.from(browseSearch);
 // Loaded: mov w8, #1; stur w8, [x29, #-0xa0] ("is loading"); b 0x10041589c, which then does nothing (was the start of the search)
 localBrowseSearch.set(Buffer.from("28008052a80316b87b000014", "hex"), 4);
-const browseCoverSite = 0x1004171b0n, browseCoverBridgeAddress = 0x104153d50n;
+const browseCoverSite = 0x1004171b0n, browseCoverBridgeAddress = 0x104153300n;
 const browseCover = Buffer.from("d47640f9e00314aa0200805201ecc694", "hex");
 const earlierBrowseCover = Buffer.from(browseCover);
 earlierBrowseCover.writeUInt32LE(0x52800022, 8); // previously, unconditionally hide the cover
@@ -304,7 +298,7 @@ browseCoverWords.forEach((word, i) => browseCoverBridge.writeUInt32LE(word, i * 
 browseCoverBridge.write("ArcModRegisterBrowseCover", browseCoverWords.length * 4, "ascii");
 // InstantLinksCandidateProvider returns Just([]) before ranking when the row is off. Its native preference stays first.
 // x0-x18, SIMD and flags are dead here; C calls preserve x19-x29, and Arc saved LR at 0x102b1af6c. No Swift values move.
-export const instantOpenRowSite = 0x102b1b190n, instantOpenRowBridgeAddress = 0x104153d00n;
+export const instantOpenRowSite = 0x102b1b190n, instantOpenRowBridgeAddress = 0x104153280n;
 export const instantOpenRowSymbol = "ArcModShouldShowInstantOpenRow";
 export const instantOpenRowOriginal = Buffer.from("da100036692241a9693201f9683601f908048052", "hex");
 export const instantOpenRowReplacement = Buffer.from(instantOpenRowOriginal);
@@ -325,7 +319,7 @@ instantOpenRowBridge.write(instantOpenRowSymbol, instantOpenRowWords.length * 4,
 // _closeOnboardingWindow, the last thing Arc's onboarding sends, also tells the dylib: the window is ArcMod's to close. The call to the
 // state's setter goes through the bridge, which makes it (x20 is still the state) and then calls the helper, if it's there. Nothing
 // after the call uses a register a C function may change.
-const onboardingFinishedSite = 0x1017acd80n, onboardingFinishedBridgeAddress = 0x104153c00n;
+const onboardingFinishedSite = 0x1017acd80n, onboardingFinishedBridgeAddress = 0x104153200n;
 const onboardingFinishedOriginal = Buffer.alloc(4), onboardingFinishedReplacement = Buffer.alloc(4);
 onboardingFinishedOriginal.writeUInt32LE(branch(onboardingFinishedSite, 0x1017a9068n, true), 0);
 onboardingFinishedReplacement.writeUInt32LE(branch(onboardingFinishedSite, onboardingFinishedBridgeAddress, true), 0);
@@ -355,7 +349,10 @@ export const patches: readonly Patch[] = [
   { address: onboardingFinishedSite, original: onboardingFinishedOriginal, replacement: onboardingFinishedReplacement },
   { address: onboardingFinishedBridgeAddress, original: Buffer.alloc(onboardingFinishedBridge.length), replacement: onboardingFinishedBridge },
   { address: windowAddress, original: Buffer.from("000080d2678f8697f40300aa08805ff8081940f9e00316aa21008052e20314aa00013fd61f04007101070054", "hex"), replacement: localWindow },
-  { address: 0x102a7cb50n, original: littleArc, replacement: settableLittleArc },
+  { address: littleArcDecisionSite, original: littleArcDecisionOriginal, replacement: littleArcDecisionReplacement },
+  { address: littleArcReplaceSite - 12n, original: littleArcReplaceOriginal, replacement: littleArcReplaceReplacement },
+  { address: littleArcCloseSite - 16n, original: littleArcCloseOriginal, replacement: littleArcCloseReplacement },
+  { address: littleArcFrameSite - 16n, original: littleArcFrameOriginal, replacement: littleArcFrameReplacement },
   { address: littleArcBridgeAddress, original: Buffer.alloc(littleArcBridge.length), replacement: littleArcBridge },
   { address: savedIconsSite, original: savedIconsOriginal, replacement: savedIconsReplacement },
   { address: savedIconsBridgeAddress, original: Buffer.alloc(savedIconsBridge.length), replacement: savedIconsBridge },
