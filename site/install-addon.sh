@@ -145,7 +145,7 @@ use_installed() {
 }
 
 download_base() {
-  say "Downloading ArcMod $BASE…"
+  say "Downloading ArcMod ${BASE}…"
   download -o "$work/ArcMod.dmg" "$base_url"
   spin "checking the download"
   [ "$(sha "$work/ArcMod.dmg")" = "$BASE_SHA" ] || fail "ArcMod's download doesn't match its checksum, so nothing was installed."

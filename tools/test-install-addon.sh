@@ -2,6 +2,7 @@
 # Tests the add-on's installer on scratch copies; opens nothing, publishes nothing, leaves /Applications alone.
 #   bun tools/build-addon.ts … --out <addon> --keep <apps>      first
 #   tools/test-install-addon.sh <addon> <apps> <upstream's ArcMod-arm64.dmg>
+# They run in UTF-8, as in Terminal: there, macOS's bash takes the first byte of "…" as part of a name right before it ("$BASE…").
 # Each case has its own home, temporary and Applications folder, so they run side by side. Needs about 3 GB for a moment.
 set -uo pipefail
 addon="$(cd "$1" && pwd)"; apps="$(cd "$2" && pwd)"; dmg="$(cd "$(dirname "$3")" && pwd)/$(basename "$3")"
@@ -15,7 +16,7 @@ box() { # box <name> [app to start with]
 }
 install() { # install <script> <base address> [NAME=value…]
   local script="$1" base="$2"; shift 2
-  env HOME="$B/home" TMPDIR="$B/tmp" ARCMOD_DEST="$B/dest" ARCMOD_NO_OPEN=1 ARCMOD_BASE_URL="$base" ARCMOD_ADDON_URL="file://$addon/addon.tar.xz" "$@" /bin/bash < "$script" > "$B/log" 2>&1
+  env LC_ALL=en_US.UTF-8 HOME="$B/home" TMPDIR="$B/tmp" ARCMOD_DEST="$B/dest" ARCMOD_NO_OPEN=1 ARCMOD_BASE_URL="$base" ARCMOD_ADDON_URL="file://$addon/addon.tar.xz" "$@" /bin/bash < "$script" > "$B/log" 2>&1
 }
 bad() { echo "  $*"; sed 's/^/    | /' "$B/log" | tail -5; failed=1; }
 expect() { local why="$1"; shift; "$@" || bad "$why"; }
@@ -104,7 +105,7 @@ cancelled() {
   # The add-on comes through a pipe nobody writes to, so the download is still going when Cancel is pressed.
   ln "$addon/install.sh" "$B/install.sh" 2>/dev/null || cp "$addon/install.sh" "$B/install.sh"
   sed -e "s#__REPO__#x/y#g" "$(dirname "$0")/../site/addon-update.sh" > "$B/update.sh"
-  env HOME="$B/home" TMPDIR="$B/tmp" ARCMOD_NO_OPEN=1 ARCMOD_TAG=v9.9.9 ARCMOD_UPDATE_PID=$pid ARCMOD_APP="$A" ARCMOD_INSTALLER_URL="file://$B/install.sh" ARCMOD_ADDON_URL="file://$B/slow" /bin/bash "$B/update.sh" > "$B/log" 2>&1 & local job=$!
+  env LC_ALL=en_US.UTF-8 HOME="$B/home" TMPDIR="$B/tmp" ARCMOD_NO_OPEN=1 ARCMOD_TAG=v9.9.9 ARCMOD_UPDATE_PID=$pid ARCMOD_APP="$A" ARCMOD_INSTALLER_URL="file://$B/install.sh" ARCMOD_ADDON_URL="file://$B/slow" /bin/bash "$B/update.sh" > "$B/log" 2>&1 & local job=$!
   for _ in $(seq 1 50); do said "Downloading the tweaks" && break; sleep 0.1; done
   local before=$SECONDS; kill $job; wait $job 2>/dev/null
   expect "took too long to stop" test $((SECONDS - before)) -le 5
