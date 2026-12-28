@@ -3,6 +3,7 @@
 #import "AgentSidebar.h"
 #import "ThemeRoom.h"
 #import "AgentsFiles.h"
+#import "TidyTabs.h"
 #import "Log.h"
 #import "SafariStreaming.h"
 #import <PDFKit/PDFKit.h>
@@ -407,6 +408,37 @@ static NSData *PNG(NSImage *image) {
 
 #pragma mark What it asks
 
+// What's saved, and who answers until the user chooses: someone who only has Codex shouldn't be told that Claude Code is missing.
+static NSDictionary<NSString *, NSString *> *Ranking(void) {
+	NSMutableArray<NSString *> *on = [NSMutableArray new], *off = [NSMutableArray new];
+	for (NSString *agent in ArcModAgentOrder()) [ArcModAgentOn(agent) ? on : off addObject:agent];
+	// With all of them off, Max's features rest, but ⌘J has a switch of its own.
+	if (!on.count) on = off, off = [NSMutableArray new];
+	NSString *first = on.firstObject;
+	for (NSString *agent in on) if (ArcModAgentInstalled(agent)) { first = agent; break; }
+	return @{@"agents.provider.usual": first, @"agents.provider.off": [off componentsJoinedByString:@","]};
+}
+static NSDictionary *Settings(void) {
+	NSMutableDictionary *settings = [[NSUserDefaults.standardUserDefaults dictionaryForKey:kSettingsKey] mutableCopy] ?: [NSMutableDictionary new];
+	[settings addEntriesFromDictionary:Ranking()];
+	return settings;
+}
+
+// The order or a switch in Settings → Max changed. A new first one there takes over from what was chosen in the chat.
+static void Ranked(BOOL newFirst) {
+	NSMutableDictionary *changed = [Ranking() mutableCopy];
+	if (newFirst) {
+		NSMutableDictionary *settings = [[NSUserDefaults.standardUserDefaults dictionaryForKey:kSettingsKey] mutableCopy];
+		[settings removeObjectForKey:@"agents.provider"];
+		if (settings) [NSUserDefaults.standardUserDefaults setObject:settings forKey:kSettingsKey];
+		changed[@"agents.provider"] = @"auto";
+	}
+	for (NSString *name in changed) {
+		if (gAgents && gAgents->_ready) Tell(gAgents->_web, @"setting", @{@"name": name, @"value": changed[name]});
+		if (gAgents && gAgents->_settingsWeb) Tell(gAgents->_settingsWeb, @"setting", @{@"name": name, @"value": changed[name]});
+	}
+}
+
 - (void)userContentController:(__unused WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message replyHandler:(void (^)(id, NSString *))handler {
 	NSDictionary *body = message.body;
 	if (!message.frameInfo.mainFrame || ![message.frameInfo.securityOrigin.protocol isEqual:kScheme] || ![body isKindOfClass:NSDictionary.class]) return handler(nil, @"No.");
@@ -414,7 +446,7 @@ static NSData *PNG(NSImage *image) {
 	// The settings' window asks for two things only.
 	if (message.webView == _settingsWeb) {
 		NSString *name = Text(body[@"name"]);
-		if ([name isEqual:@"settings.begin"]) return handler(@{@"value": [NSUserDefaults.standardUserDefaults dictionaryForKey:kSettingsKey] ?: @{}}, nil);
+		if ([name isEqual:@"settings.begin"]) return handler(@{@"value": Settings()}, nil);
 		if ([name isEqual:@"setting"]) [self keep:data from:_settingsWeb];
 		return handler(@{}, nil);
 	}
@@ -447,7 +479,7 @@ static NSData *PNG(NSImage *image) {
 	if ([name isEqual:@"pdf.text"]) return [self readPDF:Text(data[@"data"]) reply:reply];
 	if ([name isEqual:@"menu"]) return [self showMenu:data page:page reply:reply];
 	if ([name isEqual:@"begin"]) return reply(@{
-		@"folder": _processes.folder, @"settings": [NSUserDefaults.standardUserDefaults dictionaryForKey:kSettingsKey] ?: @{},
+		@"folder": _processes.folder, @"settings": Settings(),
 		@"pageScript": [[NSString alloc] initWithBytes:kAgents_page length:sizeof kAgents_page encoding:NSUTF8StringEncoding],
 		@"pages": [self pages], @"accent": Accent()}, nil);
 	if ([name isEqual:@"sidebar"]) return reply([self sidebar], nil);
@@ -1187,6 +1219,7 @@ void ArcModInstallAgents(void) {
 	gPages = [NSHashTable weakObjectsHashTable];
 	gInit = (InitWithContents)method_setImplementation(method, (IMP)Init);
 	NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+	[center addObserverForName:ArcModAgentsRankedNotification object:nil queue:nil usingBlock:^(NSNotification *note) { Ranked([note.object boolValue]); }];
 	[center addObserverForName:NSWindowDidBecomeMainNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
 		if (IsBrowser(note.object)) gBrowser = note.object;
 	}];

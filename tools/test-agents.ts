@@ -265,6 +265,12 @@ try {
   check("its settings are in a window of their own", settings.own && (await until(async () => String(await inSettings("return document.body.innerText")).includes("Who answers"))), settings);
   check("Handle with Claude is off to begin with", (await inSettings(`return [...document.querySelectorAll(".za-setting")].find((each) => each.innerText.includes("Gmail")).querySelector("input").checked`)) === false);
   if (pictures !== undefined) await ask("settings.picture", join(pictures, "6-settings.png"));
+  await ask("rank", "codex,claude,agy");
+  check("a new first agent in Max answers here", await until(async () => (await inSettings(`return document.querySelectorAll("select")[1].options[0].text`)) === "First in Settings → Max (Codex)", 3), await inSettings(`return document.querySelectorAll("select")[1].options[0].text`));
+  await ask("rank", "agy,-codex,claude");
+  check("one that's off in Max isn't offered", await until(async () => (await inSettings(`return [...document.querySelectorAll("select")[1].options].map((each) => each.value).join()`)) === "auto,claude,agy", 3), await inSettings("return document.body.innerText"));
+  check("and the chat follows at once", await until(async () => (await js(`return Services.prefs.getStringPref("agents.provider.off", "")`)) === "codex", 3));
+  await ask("rank", "claude,codex,agy");
   const choose = async (look: string): Promise<unknown> => await inSettings(`const select = document.querySelector("select"); select.value = "${look}"; select.dispatchEvent(new Event("change")); return select.value`);
   await choose("dark");
   check("the chat can be dark always", await until(async () => (await ask("look")) === "NSAppearanceNameDarkAqua", 3), await ask("look"));

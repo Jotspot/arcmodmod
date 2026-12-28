@@ -15,6 +15,12 @@ NSString *ArcModFindTool(NSString *name) {
 	NSString *path = [gFolder stringByAppendingPathComponent:name];
 	return [NSFileManager.defaultManager isExecutableFileAtPath:path] ? path : nil;
 }
+static NSArray<NSString *> *gOrder;
+NSArray<NSString *> *ArcModAgentOrder(void) { return gOrder ?: @[ArcModAgentClaude, ArcModAgentCodex, ArcModAgentAntigravity]; }
+static NSArray<NSString *> *gOff;
+BOOL ArcModAgentOn(NSString *agent) { return ![gOff containsObject:agent]; }
+NSNotificationName const ArcModAgentsRankedNotification = @"ArcModAgentsRanked";
+BOOL ArcModAgentInstalled(NSString *agent) { return gOrder || ArcModFindTool(agent) != nil; } // all of them, once the test ranks them
 NSDictionary<NSString *, NSString *> *ArcModToolEnvironment(void) { return @{@"HOME": gFolder, @"PATH": @"/opt/homebrew/bin:/usr/bin:/bin"}; }
 id ArcModWebKitPage(__unused id contents) { return nil; }
 
@@ -434,6 +440,18 @@ static void Run(NSDictionary *asked) {
 	if ([name isEqual:@"page"]) {
 		for (ArcWebContents *page in gBySession.allValues) if ([page.devTools.target isEqual:gFront])
 			return Call(page.devTools.session, @"Runtime.evaluate", @{@"expression": asked[@"text"], @"returnByValue": @YES}, ^(NSDictionary *done) { answer(done[@"result"][@"result"][@"value"]); });
+		return answer(nil);
+	}
+	if ([name isEqual:@"rank"]) { // the order, with a minus before each one that's off
+		NSMutableArray *order = [NSMutableArray new], *off = [NSMutableArray new];
+		for (NSString *each in [asked[@"text"] componentsSeparatedByString:@","]) {
+			NSString *agent = [each stringByReplacingOccurrencesOfString:@"-" withString:@""];
+			[order addObject:agent];
+			if (![agent isEqual:each]) [off addObject:agent];
+		}
+		BOOL moved = ![order.firstObject isEqual:ArcModAgentOrder().firstObject];
+		gOrder = order, gOff = off;
+		[NSNotificationCenter.defaultCenter postNotificationName:ArcModAgentsRankedNotification object:@(moved)];
 		return answer(nil);
 	}
 	if ([name isEqual:@"press"]) {

@@ -81,6 +81,10 @@ Arc picks one by length and sets it as the tab's name. A tab that already has a 
   Shift pressed just before is never seen; any scroll event closes the card, also those without movement; and the page's lookup (`0x100568b88`) answers "no link"
   when a text box has the focus or the link is in a web component. While Shift is held, Arc's own listener is asked again a few times, and the lookup also takes
   the link that the browser has under the pointer. Not when the last thing used was the keyboard, so that a capital letter opens nothing.
+- **"No preview available" on Google** (`HoverShift.m`): someone who isn't signed in to Google gets results as `www.google.com/goto?url=CAES…`, where `url` is a token only
+  Google can read. Arc takes the `url` of any `google.*` address for the page's own (`0x1007778e4`, called only at `0x1020717a0`), so it tried to load the token. Signed in, Google
+  gives plain links, which is why it was only seen on a new install. A GET without cookies is answered with a 302 to the page (0.05-0.35 s; a HEAD isn't), so the page's answer to
+  Arc gets that address. If the pointer moved on meanwhile, Arc hears "no link". Test: `mods/local/HoverShift.test.m`. Seen with 8 of 8 real links (2026-12-28), not yet in the running app.
 - **The "Instant Open" row** (`mods/local/InstantOpenRow.m`) can be hidden: the gear beside Instant Links' switch in Settings → Max. The patch at `0x102b1b190` in
   `InstantLinksCandidateProvider` asks `ArcModShouldShowInstantOpenRow` through a short bridge in the empty end of `__TEXT` (`0x104153d00`), and takes Arc's own way
   out for "no suggestion" (`0x102b1b3a8`). So nothing is hidden after the fact, and Shift-Return still works. Written by Codex, except the button's place: SwiftUI gives

@@ -38,6 +38,11 @@ int main(void) {
 		Require(!ArcModLaunchNeedsWindowNow((ArcModLaunchState){ YES, NO, YES, YES }), "a launch for a link or with saved windows gets an extra window");
 		Require(!ArcModLaunchNeedsWindowNow((ArcModLaunchState){ YES, YES, NO, YES }), "a window opens while AppKit still restores");
 		Require(!ArcModLaunchNeedsWindowNow((ArcModLaunchState){ YES, YES, YES, NO }), "a window opens before the engine is ready");
+		Require(ArcModWelcomeFor(NO, YES, YES) == ArcModWelcomeNew, "a new install has no welcome");
+		Require(ArcModWelcomeFor(NO, YES, NO) == ArcModWelcomeNew, "a new install without the tweaks has no welcome");
+		Require(ArcModWelcomeFor(YES, NO, YES) == ArcModWelcomeOverData, "Arc Mod Mod on top of upstream's ArcMod has no welcome, or one that takes the data for new");
+		Require(ArcModWelcomeFor(YES, YES, YES) == ArcModWelcomeNew, "settings left by an earlier ArcMod keep the welcome away");
+		Require(ArcModWelcomeFor(YES, NO, NO) == ArcModWelcomeNone && ArcModWelcomeFor(NO, NO, NO) == ArcModWelcomeNone, "the welcome comes again after an update");
 		puts(given ? "Launch flags: an argument counts for one launch and isn't saved." : "Launch flags: only ArcMod's own are saved.");
 	}
 	return 0;

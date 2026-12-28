@@ -17,6 +17,23 @@ the choices. No account, session or token is made.
   screen's height less 72; `ScreenFrame` gives the 12 calls that work out a height a 792-point screen.
 - Skip isn't shown during the animation. Test builds never become the default browser (`ArcModProtectDefaultBrowser`).
 
+## When it opens by itself
+
+`ArcModWelcomeFor` (`Launch.m`) decides at launch: on a new install, and on the first launch of Arc Mod Mod over an ArcMod that's in use, known by the missing `ArcModSeenVersion`.
+Until 2026-12-28 the second got none, because upstream's ArcMod notes its own import offer as `ArcModImportOffered` too. Over existing data it runs like Play Again.
+It waits for a browser window for up to half an hour. It was one minute, which is over before someone has answered macOS about "Arc Safe Storage"; the welcome then only came on the next launch.
+The browser window it waits for is kept fully transparent (`Curtain.m`), or a regular Arc window would come up first. It's shown after all when a dialog opens, when the welcome can't, or 20 seconds after it came. Test: `mods/local/Curtain.test.m`.
+
+## Importing from the first page
+
+- **Arc** has a large button on the card. Its import brings everything, so it takes the setup's place. The welcome stays open behind the import window, so "Not Now" leads back to it.
+- **Yab, Dia, Helium and Zen** are remembered (`gImportLater`) and the setup goes on, by Arc's own `setup(.skipTapped)`; their import window opens at the end or after Skip. Until 2026-12-28 they closed the
+  welcome at once, and the favorites, color and Max pages never came.
+- Both are on the setup's first page, whichever that is: Arc leaves its import page out when it finds none of the browsers it knows.
+
+Checked on 2026-12-28 in a test copy with made-up Chrome, Brave and Helium data: every page to the end with no import, a color, favorites and Helium (all still there after its import ran), Chrome's import as far as the
+bookmarks page, and the page without Chrome or Brave. A copy's preferences aren't in its made-up home (`defaults` of its ID are shared), so clear `ArcModImportOffered` and `ArcModSeenVersion` there between first launches.
+
 ## What Arc leaves to an account
 
 "Get Started" does nothing without a session, and neither do the picks. Two patches in `tools/patch-local-mode.ts` (0x1017abb7c and

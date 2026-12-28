@@ -15,3 +15,8 @@ typedef struct {
 } ArcModLaunchState;
 // YES when it's certain that no window is coming. Every other launch waits for the clock.
 BOOL ArcModLaunchNeedsWindowNow(ArcModLaunchState state);
+
+// Whether a launch opens the welcome, and whether there's data already that it must leave as it is.
+typedef enum { ArcModWelcomeNone, ArcModWelcomeNew, ArcModWelcomeOverData } ArcModWelcome;
+// `noted`: this copy, or upstream's ArcMod before it, already had its offer. `fresh`: there's no data yet. `firstTweaks`: Arc Mod Mod's first launch here.
+ArcModWelcome ArcModWelcomeFor(BOOL noted, BOOL fresh, BOOL firstTweaks);

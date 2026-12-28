@@ -19,6 +19,7 @@
 import { call, files, folder, log, spawn } from "../arc/native.mjs";
 import { Listener } from "../arc/listener.mjs";
 import { CUT, ChatStore } from "./chat-store.mjs";
+import { MODELS, answering, isOffered } from "./models.mjs";
 import { NAME, nameAnswer, nameQuestion } from "./names.mjs";
 import { definitions, runTool, toolNames } from "./tools.mjs";
 import { limitWords, mostUsed } from "./usage.mjs";
@@ -58,9 +59,9 @@ const DOING = {
 
 // What a chat can run on. `name` is what the interface calls it.
 const PROVIDERS = {
-  claude: { name: "Claude", command: "claude", missing: "Claude Code wasn't found on this Mac.", model: "model", usual: "sonnet", models: [{ id: "sonnet", name: "Sonnet" }, { id: "haiku", name: "Haiku" }, { id: "opus", name: "Opus" }] },
-  codex: { name: "Codex", command: "codex", missing: "Codex wasn't found on this Mac.", model: "codex.model", usual: "gpt-6.1-terra", models: [{ id: "gpt-6.1-terra", name: "GPT-6.1 Terra" }, { id: "gpt-6-luna", name: "GPT-6 Luna" }, { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" }], readsAlong: true },
-  agy: { name: "Gemini", command: "agy", missing: "Antigravity wasn't found on this Mac.", model: "agy.model", usual: "gemini-helium-low", models: [{ id: "gemini-helium-low", name: "Gemini Helium Low" }], readsAlong: true },
+  claude: { name: "Claude", command: "claude", missing: "Claude Code wasn't found on this Mac.", model: "model", ...MODELS.claude },
+  codex: { name: "Codex", command: "codex", missing: "Codex wasn't found on this Mac.", model: "codex.model", ...MODELS.codex, readsAlong: true },
+  agy: { name: "Gemini", command: "agy", missing: "Antigravity wasn't found on this Mac.", model: "agy.model", ...MODELS.agy, readsAlong: true },
 };
 
 const CANCEL_PATIENCE = 3000;
@@ -912,8 +913,10 @@ export class AgentHost {
   // Haiku 5.5 often thinks first, 3 to 6 s, whatever it is told. Where someone
   // waits for the words, Sonnet with effort "low" is quicker.
   async #aside(instructions, { model = "haiku", effort } = {}) {
-    // Codex's, for someone who chose Codex or has no Claude Code.
-    const codex = this.#provider === "codex" || (!(await this.#find("claude")) && !!(await this.#find("codex")));
+    // Codex's, for someone who chose Codex or has no Claude Code. Never one that's off in Settings → Max.
+    const has = async (provider) => this.#offers(provider) && !!(await this.#find(provider));
+    const codex = this.#provider === "codex" || (!(await has("claude")) && (await has("codex")));
+    if (!codex && !this.#offers("claude")) throw new Error("Claude and Codex are off");
     const command = await this.#findProvider(codex ? "codex" : "claude");
     const { promise, resolve, reject } = Promise.withResolvers();
     promise.catch(() => {});
@@ -957,17 +960,18 @@ export class AgentHost {
   /** Who can be given something, the one chosen first: [{ id, name }]. */
   get providers() {
     const chosen = this.#provider;
-    const all = Object.entries(PROVIDERS).map(([id, { name }]) => ({ id, name })).filter(({ id }) => id !== "agy" || this.#agyOffered);
+    const all = Object.entries(PROVIDERS).map(([id, { name }]) => ({ id, name })).filter(({ id }) => this.#offers(id));
     return all.sort((a, b) => (b.id === chosen) - (a.id === chosen));
   }
 
-  get #agyOffered() {
-    return LOCKDOWN_PROVEN || false;
+  // One that's off in Settings → Max isn't offered here either.
+  #offers(provider) {
+    return isOffered(provider) && (provider !== "agy" || LOCKDOWN_PROVEN);
   }
 
   get #provider() {
-    const chosen = pref("provider", "claude");
-    return chosen === "codex" || (chosen === "agy" && this.#agyOffered) ? chosen : "claude";
+    const provider = answering();
+    return provider === "agy" && !LOCKDOWN_PROVEN ? "claude" : provider;
   }
 
   #modelOf(provider) {
@@ -982,8 +986,8 @@ export class AgentHost {
   /** What can be chosen, as groups: { name, models: [{ provider, id, name, chosen }] }. */
   choices() {
     // The list is Google's and changes, so it is asked for once, for the next time.
-    if (this.#agyOffered && !this.#geminis) this.#askAgyModels().catch((err) => this.log.warn("agy didn't list its models", err));
-    return Object.entries(PROVIDERS).filter(([provider]) => provider !== "agy" || this.#agyOffered).map(([provider, { name }]) => ({
+    if (this.#offers("agy") && !this.#geminis) this.#askAgyModels().catch((err) => this.log.warn("agy didn't list its models", err));
+    return Object.entries(PROVIDERS).filter(([provider]) => this.#offers(provider)).map(([provider, { name }]) => ({
       name: provider === "agy" ? "Gemini (Antigravity)" : name,
       models: this.#modelsOf(provider).map((model) => ({ ...model, provider, chosen: provider === this.#provider && model.id === this.#modelOf(provider) })),
     }));

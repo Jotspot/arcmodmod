@@ -16,9 +16,25 @@ You need a Mac with Apple Silicon. The app goes in next to Arc and leaves your A
 ⠹ Reticulating tabs… (signing it for this Mac)
 ```
 
+To take it off again, quit ArcMod and run this. It lists what it found and asks first, then moves the app and everything it kept to the Trash. Your Arc isn’t touched.
+
+```bash
+curl -fsSL https://github.com/Jotspot/arcmodmod/releases/latest/download/uninstall.sh | bash
+```
+
+## Which one do I update?
+
+**Arc Mod Mod. Never ArcMod by itself.**
+
+They’re two projects with nearly the same name. [ArcMod](https://github.com/CryogenicPlanet/arc) is the browser. Arc Mod Mod, this one, is a set of changes on top of it. Each has its own version number, and you’ll see both in Settings.
+
+When we update, you get our changes and the ArcMod version we tested them with, in one go. If you install ArcMod’s own update instead, it replaces the whole app and Arc Mod Mod is gone. So when Settings says a new ArcMod is out, there’s nothing to do yet: it reaches you with our next update.
+
+To update, use the button in Settings or the ArcMod menu, or quit ArcMod and run the install line again. Your data stays.
+
 ## Bring your Arc with you
 
-The first time it opens, you get Arc’s opening animation and then a few setup pages. If you have Arc on this Mac, one of them has a button called **Import Everything from Arc**. It copies your spaces, folders, favorites, tabs, logins, extensions, history and settings. Both browsers have to close while it copies, and your Arc isn’t changed.
+The first time it opens, you get Arc’s opening animation and then a few setup pages. If you have Arc on this Mac, one of them has a button to **import from Arc**. It copies your spaces, folders, favorites, tabs, logins, extensions, history and settings. Both browsers have to close while it copies, and your Arc isn’t changed.
 
 Skipped it? It’s also in the menu bar, under ArcMod → Import from Arc…
 
@@ -116,13 +132,9 @@ Extension icons were being drawn a bit too small, so we fixed that. The site set
 
 **Why does my Mac ask about “Arc Safe Storage”?** That’s the Keychain item that unlocks your cookies and saved logins. Choose Always Allow. You’ll be asked again after every update, because we don’t have a paid Apple certificate.
 
-**How do I update it?** ArcMod and Arc Mod Mod are both checked once a day. When we have a new version, Settings and the ArcMod menu offer it. When ArcMod has one, you’ll see that too, but it reaches you through us after we’ve tried our changes on it. That includes security fixes, so there can be a delay. If you go to update ArcMod by yourself first, we’ll warn you: it takes our changes out, and things may break until our version is ready. If you’d rather not think about it, there’s a switch in Settings → ArcMod that installs our updates when you quit.
+**Can it update by itself?** Yes. Both projects are checked once a day, and a switch in Settings → ArcMod installs our updates when you quit. ArcMod’s security fixes come through us too, after we’ve tried our changes on them, so there can be a delay.
 
-**How do I get rid of it?** Quit ArcMod and run this. It lists what it found and asks first, then moves the app and everything it kept to the Trash. Arc isn’t touched.
-
-```bash
-curl -fsSL https://github.com/Jotspot/arcmodmod/releases/latest/download/uninstall.sh | bash
-```
+**How do I get rid of it?** With [the uninstall line](#install), right under the install one.
 
 **Who sees my pages?** We don’t run a server. With an AI feature on, the page or tabs it works on go to the agent you picked, through your own account.
 

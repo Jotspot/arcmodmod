@@ -66,3 +66,8 @@ void ArcModApplyFlagOverrides(NSUserDefaults *defaults) {
 BOOL ArcModLaunchNeedsWindowNow(ArcModLaunchState state) {
 	return state.launched && state.plain && state.restored && state.connected;
 }
+
+ArcModWelcome ArcModWelcomeFor(BOOL noted, BOOL fresh, BOOL firstTweaks) {
+	if (fresh && (!noted || firstTweaks)) return ArcModWelcomeNew;
+	return firstTweaks ? ArcModWelcomeOverData : ArcModWelcomeNone;
+}

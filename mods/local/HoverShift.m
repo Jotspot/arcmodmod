@@ -96,14 +96,79 @@ static NSString *Better(NSString *script) {
 	return PointingNotTyping() ? [script stringByReplacingOccurrencesOfString:kFocus withString:@"if (false) {"] : script;
 }
 
+#pragma mark - Google's own links
+
+// To someone who isn't signed in, Google gives its results as www.google.com/goto?url=CAES…, which it answers with a redirect to the page. Arc takes
+// the "url" of any Google address for the page's own (0x1007778e4, 0x1020717a0), which was right for google.com/url. Here it's no address at all,
+// so every preview on a results page said "No preview available". So Google is asked where the link goes, and Arc gets that instead.
+
+BOOL ArcModIsGoogleGoto(NSURL *url) {
+	return [@[@"https", @"http"] containsObject:url.scheme.lowercaseString ?: @""] && [url.path isEqual:@"/goto"] && [url.query containsString:@"url="]
+		&& [url.host.lowercaseString rangeOfString:@"^(www\\.)?google\\.(com|[a-z]{2}|com?\\.[a-z]{2})$" options:NSRegularExpressionSearch].location != NSNotFound;
+}
+
+static const NSTimeInterval kGotoSeconds = 3;
+@interface ArcModGotoAnswer : NSObject <NSURLSessionTaskDelegate>
+@end
+@implementation ArcModGotoAnswer
+// Only the address is wanted. The preview downloads the page itself, or doesn't.
+- (void)URLSession:(__unused NSURLSession *)session task:(__unused NSURLSessionTask *)task willPerformHTTPRedirection:(__unused NSHTTPURLResponse *)response newRequest:(__unused NSURLRequest *)request
+	completionHandler:(void (^)(NSURLRequest *))handler { handler(nil); }
+@end
+
+void ArcModFollowGoto(NSURL *url, NSURLSessionConfiguration *configuration, void (^found)(NSURL *page)) {
+	static NSCache<NSURL *, NSURL *> *known;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ known = [NSCache new]; known.countLimit = 200; });
+	NSURL *before = [known objectForKey:url];
+	if (before) { found(before); return; }
+	// Google made the link, so it learns nothing from this but that it was looked at. No cookies go along.
+	configuration.HTTPShouldSetCookies = NO;
+	configuration.timeoutIntervalForResource = kGotoSeconds;
+	NSURLSession *session = [NSURLSession sessionWithConfiguration:configuration delegate:[ArcModGotoAnswer new] delegateQueue:nil];
+	[[session dataTaskWithURL:url completionHandler:^(__unused NSData *data, NSURLResponse *response, __unused NSError *error) {
+		NSHTTPURLResponse *answer = [response isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)response : nil;
+		NSString *place = answer.statusCode >= 300 && answer.statusCode < 400 ? [answer valueForHTTPHeaderField:@"Location"] : nil;
+		NSURL *page = place ? [NSURL URLWithString:place relativeToURL:url].absoluteURL : nil;
+		if (![@[@"https", @"http"] containsObject:page.scheme.lowercaseString ?: @""] || !page.host.length || ArcModIsGoogleGoto(page)) page = nil;
+		if (page) [known setObject:page forKey:url];
+		dispatch_async(dispatch_get_main_queue(), ^{ found(page); });
+	}] resume];
+	[session finishTasksAndInvalidate];
+}
+
+/// The page's answer with the link's own address in it, once that's known. `pass` is called once, on the main thread; at once when there's nothing to do.
+static void WithRealAddress(NSString *json, void (^pass)(NSString *json)) {
+	NSData *data = [json containsString:@"/goto?"] ? [json dataUsingEncoding:NSUTF8StringEncoding] : nil;
+	NSDictionary *answer = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+	NSString *address = [answer isKindOfClass:NSDictionary.class] && [answer[@"url"] isKindOfClass:NSString.class] ? answer[@"url"] : nil;
+	NSURL *url = address ? [NSURL URLWithString:address] : nil;
+	if (!url || !ArcModIsGoogleGoto(url)) { pass(json); return; }
+	NSPoint before = NSEvent.mouseLocation;
+	CGFloat wide = MAX(40, [answer[@"width"] isKindOfClass:NSNumber.class] ? [answer[@"width"] doubleValue] : 0), high = MAX(24, [answer[@"height"] isKindOfClass:NSNumber.class] ? [answer[@"height"] doubleValue] : 0);
+	ArcModFollowGoto(url, NSURLSessionConfiguration.ephemeralSessionConfiguration, ^(NSURL *page) {
+		// The pointer went elsewhere meanwhile: that link's preview would come up over another one.
+		NSPoint now = NSEvent.mouseLocation;
+		if (fabs(now.x - before.x) > wide || fabs(now.y - before.y) > high) { gFound = NO; pass(@"{}"); return; }
+		NSMutableDictionary *changed = [answer mutableCopy];
+		changed[@"url"] = page.absoluteString ?: address;
+		NSData *written = [NSJSONSerialization dataWithJSONObject:changed options:0 error:NULL];
+		Log(page ? @"a Google link was followed to its page" : @"Google didn't say where a link goes");
+		pass(written ? [[NSString alloc] initWithData:written encoding:NSUTF8StringEncoding] : json);
+	});
+}
+
 static void Execute(id self, SEL command, NSString *script, NSString *reason, void (^completion)(NSString *, BOOL)) {
-	if (!completion || ![script isKindOfClass:NSString.class] || script.length > 20000 || ![script containsString:kLookup] || ![script containsString:kByShift]) {
+	if (!completion || ![script isKindOfClass:NSString.class] || script.length > 20000 || ![script containsString:kLookup]) {
 		gOriginalExecute(self, command, script, reason, completion);
 		return;
 	}
-	gOriginalExecute(self, command, Better(script), reason, ^(NSString *json, BOOL ran) {
-		if (ran && [json isKindOfClass:NSString.class] && [json rangeOfString:@"\"url\"\\s*:\\s*\"" options:NSRegularExpressionSearch].location != NSNotFound) gFound = YES;
-		completion(json, ran);
+	BOOL byShift = [script containsString:kByShift];
+	gOriginalExecute(self, command, byShift ? Better(script) : script, reason, ^(NSString *json, BOOL ran) {
+		if (!ran || ![json isKindOfClass:NSString.class]) { completion(json, ran); return; }
+		// Also while Google is still being asked, so that the repeats don't ask again.
+		if (byShift && [json rangeOfString:@"\"url\"\\s*:\\s*\"" options:NSRegularExpressionSearch].location != NSNotFound) gFound = YES;
+		WithRealAddress(json, ^(NSString *better) { completion(better, YES); });
 	});
 }
 

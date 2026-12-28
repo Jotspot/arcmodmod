@@ -9,6 +9,8 @@ void ArcModInstallUpdateCard(void);
 /// can't show it. Arc's updater is only told that its update is ready, as Sparkle would tell it; it downloads and installs nothing.
 BOOL ArcModShowUpdateReady(NSString *version, dispatch_block_t restart);
 
+/// The setting with the Arc Mod Mod version that ran last. Missing before its first launch.
+extern NSString *const ArcModSeenVersionKey;
 /// Whether `version` is newer than `seen`. Without a `seen`, it's an update only for a copy that has run before.
 BOOL ArcModWasUpdated(NSString *seen, NSString *version, BOOL ranBefore);
 /// The setting, for `defaults` and the app's `info`.

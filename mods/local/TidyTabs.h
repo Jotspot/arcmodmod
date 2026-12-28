@@ -12,6 +12,8 @@ BOOL ArcModTidyTabsAvailable(void);
 /// The coding agents that can answer, first choice first. The names are their commands.
 extern NSString *const ArcModAgentClaude, *const ArcModAgentCodex, *const ArcModAgentAntigravity;
 NSArray<NSString *> *ArcModAgentOrder(void);
+/// Posted on the main thread when the order or a switch changes. Its object is @YES when another agent is first now.
+extern NSNotificationName const ArcModAgentsRankedNotification;
 void ArcModMoveAgent(NSString *agent, NSInteger by);
 BOOL ArcModAgentOn(NSString *agent);
 void ArcModSetAgentOn(NSString *agent, BOOL on);

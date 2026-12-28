@@ -3,7 +3,7 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 
-static NSString *const SeenKey = @"ArcModSeenVersion";
+NSString *const ArcModSeenVersionKey = @"ArcModSeenVersion";
 static NSString *const PendingKey = @"ArcModUpdateCardPending"; // we set Arc's setting, so we take it back
 static NSString *const ArcKey = @"softwareUpdaterWillRelaunchApp";
 
@@ -21,13 +21,13 @@ void ArcModSettleUpdateCard(NSUserDefaults *defaults, NSDictionary *info) {
 	}
 	NSString *version = info[@"ArcModAddonVersion"];
 	if (![version isKindOfClass:NSString.class]) return; // the page it opens is Arc Mod Mod's
-	id seen = [defaults objectForKey:SeenKey];
+	id seen = [defaults objectForKey:ArcModSeenVersionKey];
 	if (ArcModWasUpdated([seen isKindOfClass:NSString.class] ? seen : nil, version, [defaults boolForKey:@"hasLaunchedBefore"])) {
 		[defaults setBool:YES forKey:ArcKey];
 		[defaults setBool:YES forKey:PendingKey];
 		ArcModLogLine(@"update card", @"this copy was updated");
 	}
-	[defaults setObject:version forKey:SeenKey];
+	[defaults setObject:version forKey:ArcModSeenVersionKey];
 }
 
 #pragma mark - Arc's "An update is ready!"

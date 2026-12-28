@@ -192,6 +192,7 @@ static void *const *Favorites(const uint8_t *setup) { return (void *const *)(set
 // A pill, white for the main choice of a page and clear for the others.
 @interface ArcModPill : NSButton
 @property (nonatomic) BOOL strong;
+@property (nonatomic, copy) NSString *detail; // a second line, which makes it as large as Arc's own buttons and more
 @end
 @implementation ArcModPill
 + (instancetype)pill:(NSString *)title strong:(BOOL)strong target:(id)target action:(SEL)action {
@@ -209,16 +210,27 @@ static void *const *Favorites(const uint8_t *setup) { return (void *const *)(set
 	return @{NSFontAttributeName: self.font, NSForegroundColorAttributeName: self.strong ? [NSColor colorWithSRGBRed:0.08 green:0.09 blue:0.45 alpha:1] : NSColor.whiteColor};
 }
 - (NSSize)intrinsicContentSize {
+	if (self.detail) return NSMakeSize(257, 64);
 	CGFloat picture = self.image ? 26 : 0;
 	return NSMakeSize(ceil([self.title sizeWithAttributes:self.style].width) + picture + 36, 38);
 }
 - (void)drawRect:(__unused NSRect)dirty {
-	CGFloat fade = (self.enabled ? 1 : 0.4) * (self.highlighted ? 0.7 : 1), radius = NSHeight(self.bounds) / 2;
+	CGFloat fade = (self.enabled ? 1 : 0.4) * (self.highlighted ? 0.7 : 1), radius = self.detail ? 12 : NSHeight(self.bounds) / 2;
 	[NSGraphicsContext saveGraphicsState];
 	CGContextSetAlpha(NSGraphicsContext.currentContext.CGContext, fade);
 	CGContextBeginTransparencyLayer(NSGraphicsContext.currentContext.CGContext, NULL);
 	[[NSColor colorWithWhite:1 alpha:self.strong ? 1 : 0.16] setFill];
 	[[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:radius yRadius:radius] fill];
+	if (self.detail) {
+		CGFloat left = self.image ? 58 : 16;
+		if (self.image) [self.image drawInRect:NSMakeRect(12, NSMidY(self.bounds) - 19, 38, 38) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
+		NSMutableDictionary *small = [self.style mutableCopy];
+		small[NSFontAttributeName] = [NSFont systemFontOfSize:11.5];
+		[self.title drawAtPoint:NSMakePoint(left, NSMidY(self.bounds) - 18) withAttributes:self.style];
+		[self.detail drawAtPoint:NSMakePoint(left, NSMidY(self.bounds) + 2) withAttributes:small];
+		CGContextEndTransparencyLayer(NSGraphicsContext.currentContext.CGContext);
+		return [NSGraphicsContext restoreGraphicsState];
+	}
 	NSSize words = [self.title sizeWithAttributes:self.style];
 	CGFloat picture = self.image ? 26 : 0, x = (NSWidth(self.bounds) - words.width - picture) / 2;
 	if (self.image) [self.image drawInRect:NSMakeRect(x, NSMidY(self.bounds) - 10, 20, 20) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
@@ -226,13 +238,18 @@ static void *const *Favorites(const uint8_t *setup) { return (void *const *)(set
 	CGContextEndTransparencyLayer(NSGraphicsContext.currentContext.CGContext);
 	[NSGraphicsContext restoreGraphicsState];
 }
-- (void)drawFocusRingMask { [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:19 yRadius:19] fill]; }
+- (void)drawFocusRingMask { [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:self.detail ? 12 : 19 yRadius:self.detail ? 12 : 19] fill]; }
 - (NSRect)focusRingMaskBounds { return self.bounds; }
 @end
 
 // Lies over Arc's pages; only its buttons take clicks.
+static NSString *gImportLater; // the browser whose import window opens when the welcome is over
+static void EndWelcome(void);
+static void PassImportPage(void);
 @interface ArcModOnboardingExtras : NSView
-@property (nonatomic, strong) NSView *skip, *imports, *aboutMax;
+@property (nonatomic, strong) NSView *skip, *imports, *arc, *aboutMax;
+@property (nonatomic, strong) NSTextField *note;
+@property (nonatomic, copy) NSArray<ArcModPill *> *browsers;
 @property (nonatomic, strong) NSLayoutConstraint *skipTop;
 @end
 @implementation ArcModOnboardingExtras
@@ -242,12 +259,25 @@ static void *const *Favorites(const uint8_t *setup) { return (void *const *)(set
 }
 - (void)skip:(__unused id)sender {
 	ArcModLogLine(@"welcome", @"skipped");
-	ArcModCloseOnboarding();
+	EndWelcome();
 }
-- (void)import:(NSButton *)sender {
-	NSString *browser = sender.identifier;
-	ArcModCloseOnboarding();
-	ArcModOpenImportWindow(browser);
+// Arc's import brings everything the setup asks about, so it takes the setup's place. The welcome stays open behind the import window: "Not
+// Now" there leads back to it, and the import itself quits ArcMod.
+- (void)importArc:(__unused id)sender { ArcModOpenImportWindow(@"arc"); }
+// The others bring tabs and bookmarks only, and ArcMod has to quit for them. So the setup goes on, and they come after it.
+- (void)import:(ArcModPill *)sender {
+	gImportLater = [gImportLater isEqual:sender.identifier] ? nil : sender.identifier;
+	[self showChoice];
+	if (gImportLater) PassImportPage();
+}
+- (void)showChoice {
+	NSString *chosen = nil;
+	for (ArcModPill *each in self.browsers) {
+		each.strong = [each.identifier isEqual:gImportLater];
+		each.needsDisplay = YES;
+		if (each.strong) chosen = each.title;
+	}
+	self.note.stringValue = chosen ? [NSString stringWithFormat:@"%@\u2019s import opens when you\u2019re done here.", chosen] : @"Import from these at the end, after the rest of the setup.";
 }
 - (instancetype)initWithFrame:(NSRect)frame importsAllowed:(BOOL)allowed {
 	self = [super initWithFrame:frame];
@@ -277,18 +307,29 @@ static void *const *Favorites(const uint8_t *setup) { return (void *const *)(set
 		[about.topAnchor constraintEqualToAnchor:self.centerYAnchor constant:74], [about.heightAnchor constraintEqualToConstant:64],
 		[words.leadingAnchor constraintEqualToAnchor:about.leadingAnchor constant:2], [words.trailingAnchor constraintEqualToAnchor:about.trailingAnchor constant:-4], [words.bottomAnchor constraintEqualToAnchor:about.bottomAnchor constant:-10]]];
 
-	NSMutableArray<NSView *> *pills = [NSMutableArray new];
 	if (allowed && ArcModArcHasData()) {
-		ArcModPill *arc = [ArcModPill pill:@"Import Everything from Arc" strong:YES target:self action:@selector(import:)];
-		arc.identifier = @"arc";
-		[pills addObject:arc];
+		// On the card, above Arc's Next.
+		ArcModPill *arc = [ArcModPill pill:@"Import from Arc" strong:YES target:self action:@selector(importArc:)];
+		arc.font = [NSFont systemFontOfSize:16 weight:NSFontWeightBold];
+		arc.detail = @"Brings everything. No setup.";
+		NSURL *app = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"company.thebrowser.Browser"];
+		if (app) arc.image = [NSWorkspace.sharedWorkspace iconForFile:app.path];
+		arc.accessibilityLabel = @"Import from Arc. Brings everything, without the setup.";
+		arc.hidden = YES;
+		[self addSubview:arc];
+		self.arc = arc;
+		[NSLayoutConstraint activateConstraints:@[[arc.leadingAnchor constraintEqualToAnchor:self.centerXAnchor constant:-433.5], [arc.topAnchor constraintEqualToAnchor:self.centerYAnchor constant:64]]];
 	}
+	NSMutableArray<ArcModPill *> *pills = [NSMutableArray new];
 	for (ArcModImportSource *browser in ArcModOtherBrowsers()) {
 		ArcModPill *pill = [ArcModPill pill:browser.name strong:NO target:self action:@selector(import:)];
 		pill.identifier = browser.identifier;
 		[pills addObject:pill];
 	}
-	NSTextField *note = [NSTextField labelWithString:@"These have their own import window. ArcMod closes while it copies."];
+	NSTextField *note = [NSTextField labelWithString:@""];
+	self.note = note;
+	self.browsers = pills;
+	[self showChoice];
 	note.font = [NSFont systemFontOfSize:12];
 	note.textColor = [NSColor colorWithWhite:1 alpha:0.75];
 	NSStackView *row = [NSStackView stackViewWithViews:pills];
@@ -397,6 +438,27 @@ void ArcModCloseOnboarding(void) {
 	SetVisible(NO);
 	ArcModLogLine(@"welcome", @"closed");
 }
+static void EndWelcome(void) {
+	NSString *browser = gImportLater;
+	gImportLater = nil;
+	ArcModCloseOnboarding();
+	if (browser) ArcModOpenImportWindow(browser);
+}
+// Arc's Next needs one of its own choices on the import page; its "Skip for now", which that page doesn't show, does without.
+static void PassImportPage(void) {
+	__block BOOL there = NO;
+	ReadState(^(__unused int stage, const uint8_t *setup) { there = setup && Step(setup) == kStepImportSource; });
+	int inWizard = -1, skip = -1;
+	BOOL boxed = NO;
+	Metadata action = there ? Find(Type(kWizardAction), "setup", &inWizard, &boxed) : NULL;
+	if (!action || boxed) return;
+	Find(action, "skipTapped", &skip, NULL);
+	if (skip < 0) return;
+	uint8_t *value = New(action);
+	SetCase(value, skip, action);
+	SendAction(AuthStore(), value, SizeOf(action), (const int[][2]){{kWizardAction, inWizard}, {kAuthAction, kActionWizard}}, 2);
+	free(value);
+}
 
 static void AddExtras(void) {
 	for (NSWindow *window in NSApp.windows) {
@@ -440,7 +502,8 @@ static void Watch(void) {
 	ReadState(^(int stage, const uint8_t *setup) {
 		int step = setup ? Step(setup) : -1;
 		last = step == kStepFinished;
-		gExtras.imports.hidden = step != kStepImportSource;
+		// On the setup's first page, whichever that is: Arc leaves its import page out when it finds none of the browsers it knows.
+		gExtras.imports.hidden = gExtras.arc.hidden = !setup || *(const int64_t *)(setup + Offset(Type(kSetupState), 12)) != 0;
 		gExtras.skip.hidden = (step < 0 && !gNamePage) || step == kStepFinished; // the animation is left alone
 		gExtras.aboutMax.hidden = step != kStepArcMax;
 		if (setup && !gFirstFavorites) gFirstFavorites = Cases(Favorites(setup)[1]);
@@ -692,16 +755,17 @@ __attribute__((visibility("default"), used)) void ArcModOnboardingFinished(void)
 		});
 		if (!done) return;
 		ArcModLogLine(@"welcome", @"finished");
-		ArcModCloseOnboarding();
+		EndWelcome();
 	});
 }
 
-void ArcModShowOnboarding(BOOL importsAllowed, BOOL asked) {
-	if (gOpen) return [gWindow makeKeyAndOrderFront:nil];
-	if (!ArcModOnboardingAvailable() || !Manager()) return;
+BOOL ArcModShowOnboarding(BOOL importsAllowed, BOOL asked) {
+	if (gOpen) { [gWindow makeKeyAndOrderFront:nil]; return YES; }
+	if (!ArcModOnboardingAvailable() || !Manager()) return NO;
 	gOpen = YES;
 	gSetupSent = NO;
 	gAsked = asked;
+	gImportLater = nil;
 	gImportsAllowed = importsAllowed;
 	gHidden = [NSMutableArray new];
 	MakeShorter();
@@ -714,4 +778,5 @@ void ArcModShowOnboarding(BOOL importsAllowed, BOOL asked) {
 	gWatch = [NSTimer timerWithTimeInterval:1.0 / 30 repeats:YES block:^(__unused NSTimer *timer) { Watch(); }];
 	[NSRunLoop.mainRunLoop addTimer:gWatch forMode:NSRunLoopCommonModes];
 	ArcModLogLine(@"welcome", @"shown");
+	return YES;
 }

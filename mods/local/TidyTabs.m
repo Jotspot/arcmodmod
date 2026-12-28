@@ -206,6 +206,7 @@ static BOOL BrowseForMeOn(void) { return SwitchedOn(ArcModBrowseForMeKey); }
 NSString *const ArcModAgentClaude = @"claude", *const ArcModAgentCodex = @"codex", *const ArcModAgentAntigravity = @"agy";
 static NSString *const kAgentOrderKey = @"ArcModAgentOrder", *const kAgentsOffKey = @"ArcModAgentsOff";
 
+NSNotificationName const ArcModAgentsRankedNotification = @"ArcModAgentsRanked";
 static void KeepAgentReady(void);
 
 static NSArray<NSString *> *SavedNames(NSString *key) {
@@ -221,6 +222,7 @@ NSArray<NSString *> *ArcModAgentOrder(void) {
 }
 void ArcModMoveAgent(NSString *agent, NSInteger by) {
 	NSMutableArray<NSString *> *order = [ArcModAgentOrder() mutableCopy];
+	NSString *first = order.firstObject;
 	NSUInteger from = [order indexOfObject:agent];
 	if (from == NSNotFound) return;
 	NSInteger to = MAX(0, MIN((NSInteger)order.count - 1, (NSInteger)from + by));
@@ -228,6 +230,7 @@ void ArcModMoveAgent(NSString *agent, NSInteger by) {
 	[order insertObject:agent atIndex:(NSUInteger)to];
 	[NSUserDefaults.standardUserDefaults setObject:order forKey:kAgentOrderKey];
 	KeepAgentReady();
+	[NSNotificationCenter.defaultCenter postNotificationName:ArcModAgentsRankedNotification object:@(![first isEqual:order.firstObject])];
 }
 BOOL ArcModAgentOn(NSString *agent) { return ![SavedNames(kAgentsOffKey) containsObject:agent]; }
 void ArcModSetAgentOn(NSString *agent, BOOL on) {
@@ -236,6 +239,7 @@ void ArcModSetAgentOn(NSString *agent, BOOL on) {
 	if (!on) [off addObject:agent];
 	[NSUserDefaults.standardUserDefaults setObject:off forKey:kAgentsOffKey];
 	KeepAgentReady();
+	[NSNotificationCenter.defaultCenter postNotificationName:ArcModAgentsRankedNotification object:@NO];
 }
 BOOL ArcModAgentInstalled(NSString *agent) { return ArcModFindTool(agent) != nil; }
 NSString *ArcModAgentName(NSString *agent) {

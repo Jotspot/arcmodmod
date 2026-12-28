@@ -41,6 +41,7 @@
 #import "../local/BrowserImport.h"
 #import "../local/CustomIcon.h"
 #import "../local/Onboarding.h"
+#import "../local/Curtain.h"
 #import "../local/ReleaseSource.h"
 
 static NSString *ArcModLogPath(void) {
@@ -1358,52 +1359,73 @@ static void ArcModImportFromArc(void) {
 
 // On the first launch of a new install, show the welcome once, which ends with the import: a fresh ArcMod is empty, and the
 // menu item is easy to miss. "New" is decided before anything creates ArcMod's data folder (ArcModInit) and kept as ArcModImportPending
-// until the offer shows, so quitting early only moves it to the next launch. Test builds can't import (they use
+// until the offer shows, so quitting early only moves it to the next launch. The first Arc Mod Mod on top of upstream's ArcMod
+// shows it once too: upstream's has already noted its own offer under the same name by then. Test builds can't import (they use
 // Chromium's test key), so they show it only when a live test asks with ArcModOfferImportInTests, with its import
 // buttons off.
 static NSString *const ArcModImportOfferedKey = @"ArcModImportOffered";
 static NSString *const ArcModImportPendingKey = @"ArcModImportPending";
-static BOOL gOfferImport;
+static NSString *const ArcModWelcomeOverDataKey = @"ArcModWelcomeOverData"; // the pending one is for a copy that's in use already
+static BOOL gOfferImport, gOfferOverData;
 static BOOL gQuitting;
 
 static void ArcModImportOfferDone(void) {
 	gOfferImport = NO;
 	[NSUserDefaults.standardUserDefaults setBool:YES forKey:ArcModImportOfferedKey];
 	[NSUserDefaults.standardUserDefaults removeObjectForKey:ArcModImportPendingKey];
+	[NSUserDefaults.standardUserDefaults removeObjectForKey:ArcModWelcomeOverDataKey];
 }
 
 static void ArcModNoteNewInstall(void) {
 	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
 	BOOL test = [defaults boolForKey:@"ArcModOfferImportInTests"];
-	if ((!ArcModIsEverydayBuild() && !test) || ArcModAgentSession().length || [defaults boolForKey:ArcModImportOfferedKey]) return;
-	if ([defaults boolForKey:ArcModImportPendingKey]) { gOfferImport = YES; return; }
+	if ((!ArcModIsEverydayBuild() && !test) || ArcModAgentSession().length) return;
+	if ([defaults boolForKey:ArcModImportPendingKey]) {
+		gOfferImport = YES;
+		gOfferOverData = [defaults boolForKey:ArcModWelcomeOverDataKey];
+		return;
+	}
+	// ArcModInstallUpdateCard, which comes after this, notes the version that ran.
+	BOOL firstTweaks = ArcModIsEverydayBuild() && [NSBundle.mainBundle objectForInfoDictionaryKey:@"ArcModAddonVersion"] && ![defaults objectForKey:ArcModSeenVersionKey];
 	NSFileManager *files = NSFileManager.defaultManager;
 	NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
 	NSString *mine = [support stringByAppendingPathComponent:NSBundle.mainBundle.infoDictionary[@"CFBundleName"]];
 	BOOL fresh = ![files fileExistsAtPath:[mine stringByAppendingPathComponent:@"User Data"]] &&
 		![files fileExistsAtPath:[mine stringByAppendingPathComponent:@"StorableSidebar.json"]];
-	// Anyone who already has data is never asked.
-	if (fresh) [defaults setBool:YES forKey:ArcModImportPendingKey];
-	else [defaults setBool:YES forKey:ArcModImportOfferedKey];
-	gOfferImport = fresh;
+	ArcModWelcome welcome = ArcModWelcomeFor([defaults boolForKey:ArcModImportOfferedKey], fresh, firstTweaks);
+	gOfferImport = welcome != ArcModWelcomeNone;
+	gOfferOverData = welcome == ArcModWelcomeOverData;
+	[defaults setBool:YES forKey:gOfferImport ? ArcModImportPendingKey : ArcModImportOfferedKey];
+	if (gOfferOverData) [defaults setBool:YES forKey:ArcModWelcomeOverDataKey];
 }
 
-// The importer needs the data ArcMod writes on its first launch (its sidebar), so wait for that, up to a minute, and
-// for a browser window. Otherwise the offer waits for the next launch. Never while ArcMod is quitting.
+// The importer needs the data ArcMod writes on its first launch (its sidebar), so wait for that and for a browser window. On a
+// new install macOS first asks about "Arc Safe Storage", and nothing opens until that's answered, so this waits for up to half an
+// hour. Otherwise the offer waits for the next launch. Never while ArcMod is quitting.
+// The browser window stays invisible meanwhile (Curtain.m), so the welcome is the first thing to be seen.
 static void ArcModOfferImport(int triesLeft) {
-	if (!gOfferImport || gQuitting) return;
+	if (!gOfferImport || gQuitting) return ArcModCurtainOpen(NO);
+	static int seen;
+	if (NSApp.modalWindow) ArcModCurtainOpen(NO); // what a dialog is about should be there too
+	else ArcModCurtainKeep();
 	NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
 	NSString *sidebar = [[support stringByAppendingPathComponent:NSBundle.mainBundle.infoDictionary[@"CFBundleName"]] stringByAppendingPathComponent:@"StorableSidebar.json"];
 	BOOL window = NO;
 	for (NSWindow *candidate in NSApp.windows)
 		window |= candidate.visible && [NSStringFromClass(candidate.class) isEqualToString:@"Arc.BrowserWindow"];
-	if (![NSFileManager.defaultManager fileExistsAtPath:sidebar] || !window || NSApp.modalWindow) {
+	seen = window ? seen + 1 : 0;
+	// Arc gets a second to finish its window.
+	if (![NSFileManager.defaultManager fileExistsAtPath:sidebar] || seen < 10 || NSApp.modalWindow) {
 		if (triesLeft > 0)
-			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModOfferImport(triesLeft - 1); });
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{ ArcModOfferImport(triesLeft - 1); });
+		else ArcModCurtainOpen(NO), ArcModLog(@"welcome: left for the next launch (%@, %@)", window ? @"a window" : @"no window", NSApp.modalWindow ? @"a dialog is open" : @"no dialog");
 		return;
 	}
-	ArcModImportOfferDone();
-	ArcModShowOnboarding(ArcModIsEverydayBuild(), NO);
+	// Over data that's there already it's like Play Again: only what's changed in it counts.
+	BOOL shown = ArcModShowOnboarding(ArcModIsEverydayBuild(), gOfferOverData);
+	ArcModCurtainOpen(shown);
+	if (shown) ArcModImportOfferDone();
+	else ArcModLog(@"welcome: it couldn't be opened, so it's left for the next launch");
 }
 
 #pragma mark - Settings → ArcMod
@@ -1663,7 +1685,8 @@ static NSView *ArcModBuildSettingsPane(void) {
 	nameControl.spacing = 6;
 	NSMutableArray<NSView *> *versions = [NSMutableArray new];
 	for (ArcModReleaseSource *source in ArcModUpdateSources())
-		[versions addObject:ArcModSettingsRow(source.name, source.version ?: @"Unknown version",
+		[versions addObject:ArcModSettingsRow(source.name, [source.version ?: @"Unknown version" stringByAppendingString:
+			!ArcModTweaksSource() ? @"" : source == ArcModBaseSource() ? @". The browser itself. Comes with Arc Mod Mod\u2019s updates." : @". The one to update."],
 			ArcModSettingsButton(source.action, source == ArcModBaseSource() ? @selector(update:) : @selector(updateTweaks:), ArcModChecksForUpdates()))];
 
 	ArcModBannerView *banner = [ArcModBannerView new];
@@ -1727,8 +1750,13 @@ static NSView *ArcModBuildSettingsPane(void) {
 					? @"Not for a copy that was built on this Mac, which would lose your own changes."
 					: @"New versions of Arc Mod Mod go in when you quit ArcMod. macOS then asks once more about \"Arc Safe Storage\": choose Always Allow.",
 				ArcModSettingsSwitch(ArcModInstallsByItself(), @selector(setInstallsUpdates:), ArcModCanInstallByItself())),
-		] arrayByAddingObjectsFromArray:versions]),
+		] arrayByAddingObjectsFromArray:ArcModTweaksSource() ? @[] : versions]),
 	]];
+	// Two projects with nearly the same name, each with versions of its own: say which one to update.
+	if (ArcModTweaksSource()) {
+		[cards addArrangedSubview:ArcModSettingsIntro(@"Only update Arc Mod Mod. It\u2019s a set of changes on top of ArcMod, and each update brings the ArcMod version it was tested with. Updating ArcMod by itself removes Arc Mod Mod.")];
+		[cards addArrangedSubview:ArcModSettingsGroup(versions)];
+	}
 	cards.orientation = NSUserInterfaceLayoutOrientationVertical;
 	cards.alignment = NSLayoutAttributeLeading;
 	cards.spacing = 14;
@@ -2351,6 +2379,7 @@ __attribute__((constructor)) static void ArcModInit(void) {
 	ArcModEnsureSingleInstance();
 	ArcModProtectDefaultBrowser();
 	ArcModNoteNewInstall();
+	if (gOfferImport) ArcModCurtainClose();
 	ArcModInstallUpdateCard();
 	ArcModEnsureKeychainProfile();
 	ArcModApplyLittleArcSetting();
@@ -2449,9 +2478,8 @@ __attribute__((constructor)) static void ArcModInit(void) {
 		// Arc rebuilds its main menu after launch; install once it has settled, and again later as a fallback.
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModInstallMenu(); ArcModInstallWindowBadges(); });
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModInstallMenu(); ArcModInstallWindowBadges(); });
-		// After the window is up and the menu has its Import item.
 		[[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(__unused NSNotification *quit) { gQuitting = YES; ArcModCloseOnboarding(); ArcModFinishSavingBoosts(); }];
-		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModOfferImport(60); });
+		ArcModOfferImport(30 * 60 * 10);
 		[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event) {
 			ArcModConsolidateLittleWindows(event.object);
 			ArcModInstallWindowBadge(event.object);

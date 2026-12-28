@@ -506,8 +506,8 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 	top.orientation = NSUserInterfaceLayoutOrientationVertical;
 	top.alignment = NSLayoutAttributeLeading;
 	top.spacing = 6;
-	ArcModCardText *about = [ArcModCardText text:[NSString stringWithFormat:@"You have %@. New versions come from GitHub, not The Browser Company. %@.",
-		[have componentsJoinedByString:@", on "], [acts componentsJoinedByString:@". "]] links:rows.updatesAllowed ? links : @{} receiver:receiver];
+	ArcModCardText *about = [ArcModCardText text:[NSString stringWithFormat:@"You have %@. New versions come from GitHub, not The Browser Company.%@ %@.",
+		[have componentsJoinedByString:@", on "], rows.sources.count > 1 ? @" Only update Arc Mod Mod: it brings the right ArcMod with it, and updating ArcMod by itself removes it." : @"", [acts componentsJoinedByString:@". "]] links:rows.updatesAllowed ? links : @{} receiver:receiver];
 
 	NSButton *gift = [NSButton buttonWithTitle:@"Share Arc Mod Mod" image:[NSImage imageWithSystemSymbolName:@"gift" accessibilityDescription:nil] target:self action:@selector(shareArcMod:)];
 	gift.imagePosition = NSImageLeading;
