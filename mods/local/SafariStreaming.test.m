@@ -167,7 +167,7 @@ int main(void) {
 		puts("Safari streaming: Netflix and Spotify play in the tab unless someone chose otherwise.");
 
 		// What Arc Mod Mod adds to the records, once. Each case starts from what an earlier version left.
-		NSArray *keys = @[@"ArcModStreamingServices", @"ArcModStreamingServicesOldLists", @"ArcModSafariStreamingSites", @"ArcModChromiumStreamingSites", @"ArcModChromiumPlaysServices", kChosenSitesKey, kFirstServicesKey];
+		NSArray *keys = @[@"ArcModStreamingServices", @"ArcModStreamingServicesOldLists", @"ArcModSafariStreamingSites", @"ArcModChromiumStreamingSites", @"ArcModChromiumPlaysServices", kChosenSitesKey, kFirstServicesKey, kFirstPicksKey];
 		ArcModStreamingLayers *(^begin)(NSDictionary *) = ^(NSDictionary *left) {
 			for (NSString *key in keys) [defaults removeObjectForKey:key];
 			[left enumerateKeysAndObjectsUsingBlock:^(NSString *key, id value, __unused BOOL *stop) { [defaults setObject:value forKey:key]; }];
@@ -184,9 +184,11 @@ int main(void) {
 		Require(starts(@"hulu.com") == ArcModLayerTab && starts(@"disneyplus.com") == ArcModLayerTab && starts(@"tv.apple.com") == ArcModLayerSafari, "a service that was kept, or plays, in Chromium was moved");
 		ArcModResetStreaming();
 		ArcModSettleFairPlay();
-		Require(starts(@"tv.apple.com") == ArcModLayerTab, "Reset has to count at the next launch too");
+		Require(starts(@"tv.apple.com") == ArcModLayerSafari && starts(@"hulu.com") == ArcModLayerSafari, "Reset sends a service to a tab that can't play it");
+		begin(@{kFirstServicesKey: @YES, @"ArcModStreamingServices": @{@"disneyplus.com": @{@"layer": @"safari", @"why": @"picked"}, @"hulu.com": @{@"layer": @"tab", @"why": @"picked"}}});
+		Require([ArcModLayers() stateOf:@"disneyplus.com" fairPlay:NO safari:YES].why == ArcModLayerBuiltIn && starts(@"disneyplus.com") == ArcModLayerSafari && starts(@"hulu.com") == ArcModLayerTab, "what an older version put there still looks like a choice");
 		for (NSString *key in keys) [defaults removeObjectForKey:key];
-		puts("Safari streaming: known services start in WebKit, once, and earlier choices are kept.");
+		puts("Safari streaming: known services start in WebKit, and earlier choices are kept.");
 
 		// A site that moved in an incognito window has moved with all of its pages.
 		TestTab *incognito = [TestTab new];

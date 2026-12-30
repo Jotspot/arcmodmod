@@ -16,6 +16,11 @@ static NSString *const kOldSafariKey = @"ArcModSafariStreamingSites", *const kOl
 
 // They refuse Arc Engine's Widevine, so they never start with it by themselves.
 static NSArray<NSString *> *ArcModBuiltIn(void) { return @[@"netflix.com", @"spotify.com"]; }
+// Safari plays these with FairPlay, and the engine's own FairPlay doesn't have them. They start in Safari's engine, so nobody signs in to one in
+// the normal tab only to be moved.
+static NSArray<NSString *> *ArcModSafariFirst(void) {
+	return @[@"disneyplus.com", @"hulu.com", @"music.apple.com", @"paramountplus.com", @"peacocktv.com", @"tv.apple.com"];
+}
 NSString *ArcModSavedName(NSString *site) {
 	for (NSString *service in ArcModBuiltIn())
 		if ([site.lowercaseString hasSuffix:[@"." stringByAppendingString:service]]) return service;
@@ -161,7 +166,7 @@ BOOL ArcModOldListMissesOne(NSUserDefaults *defaults) {
 - (ArcModServiceState *)stateOf:(NSString *)service fairPlay:(BOOL)fairPlay safari:(BOOL)safari {
 	NSDictionary *record = [self records][service];
 	ArcModServiceState *state = [ArcModServiceState new];
-	state.layer = record ? ArcModLayerNames()[record[@"layer"]].integerValue : [ArcModBuiltIn() containsObject:service] ? ArcModLayerFairPlay : ArcModLayerTab;
+	state.layer = record ? ArcModLayerNames()[record[@"layer"]].integerValue : [ArcModBuiltIn() containsObject:service] ? ArcModLayerFairPlay : [ArcModSafariFirst() containsObject:service] ? ArcModLayerSafari : ArcModLayerTab;
 	state.why = record ? ArcModWhyNames()[record[@"why"]].integerValue : ArcModLayerBuiltIn;
 	// Taken off the old list, it doesn't play in Safari's engine. That list knew nothing of FairPlay, which has its own switch:
 	// with that on, it plays in the tab, as in the version that brought the switch.
@@ -189,11 +194,18 @@ BOOL ArcModOldListMissesOne(NSUserDefaults *defaults) {
 }
 
 - (NSArray<NSString *> *)services {
-	NSMutableOrderedSet *services = [NSMutableOrderedSet orderedSetWithArray:ArcModBuiltIn()];
+	NSMutableOrderedSet *services = [NSMutableOrderedSet orderedSetWithArray:[ArcModBuiltIn() arrayByAddingObjectsFromArray:ArcModSafariFirst()]];
 	NSDictionary *records = [self records];
 	for (NSString *service in [records.allKeys sortedArrayUsingSelector:@selector(compare:)])
 		if (![records[service][@"why"] isEqual:@"played"]) [services addObject:service];
 	return services.array;
+}
+
+- (void)dropFirstPicks {
+	for (NSString *service in ArcModSafariFirst()) {
+		NSDictionary *record = [self records][service];
+		if ([record[@"why"] isEqual:@"picked"] && [record[@"layer"] isEqual:@"safari"]) [self pick:ArcModLayerNone for:service];
+	}
 }
 
 - (void)reset {

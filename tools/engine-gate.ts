@@ -16,7 +16,7 @@ export const distributionTag = (root: string): string => {
 
 // Files with a fixed name that end up in the app, or decide what does.
 export const namedAppFiles = [
-  "tools/build-mod.ts", "tools/reader-row-patch.ts", "tools/update-card-patch.ts", "tools/patch-local-mode.ts", "tools/insert-dylib.ts", "tools/service-policy.ts", "tools/shortcut-policy.ts", "tools/app-icon.ts",
+  "tools/build-mod.ts", "tools/reader-row-patch.ts", "tools/welcome-card-bridge.ts", "tools/update-card-patch.ts", "tools/patch-local-mode.ts", "tools/insert-dylib.ts", "tools/service-policy.ts", "tools/shortcut-policy.ts", "tools/app-icon.ts",
   // "Import from Arc…", which is an app of its own inside ArcMod.
   "tools/build-import-app.ts", "tools/import-arc-data.ts", "tools/arc-sidebar.ts", "tools/agent-session.ts", "tools/import-browser-data.ts", "tools/clone-installed.ts",
   "tools/agents-files.ts", "agents/index.html", "tools/swift-object.ts", "mods/local/BoostStore.swift", "mods/local/EaselStore.swift", "mods/local/LocalLibrary.swift",

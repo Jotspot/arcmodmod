@@ -197,6 +197,45 @@ static NSImage *SharePicture(NSString *name, NSDate *joined, NSDictionary *desig
 	return picture;
 }
 
+// The same picture without Arc's renderer, which gives a black one on some Macs: the card as it's drawn in a window, which is never shown, on
+// the color of its own art.
+static id PlainPicture(NSString *name, NSDate *joined, NSDictionary *design) {
+	if (!Ready() || !design) return nil;
+	enum { kScale = 4, kWide = 412, kTall = 531 };
+	void *card = calloc(1, SizeOf(gArc.cardType(0).type) + 16);
+	PutCard(card, name, joined, design, NO);
+	NSView *view = (__bridge_transfer NSView *)gArc.makeHosting(card, gArc.hostingType(0, gArc.cardType(0).type, gArc.isView).type);
+	free(card);
+	view.frame = NSMakeRect(0, 0, kCardWidth, kCardHeight);
+	NSWindow *window = [[NSWindow alloc] initWithContentRect:view.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+	window.releasedWhenClosed = NO;
+	[window.contentView addSubview:view];
+	[view layoutSubtreeIfNeeded];
+	NSBitmapImageRep *(^canvas)(NSInteger, NSInteger) = ^(NSInteger wide, NSInteger tall) {
+		return [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:wide pixelsHigh:tall bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+	};
+	NSBitmapImageRep *front = canvas((NSInteger)kCardWidth * kScale, (NSInteger)kCardHeight * kScale), *whole = canvas(kWide * kScale, kTall * kScale);
+	front.size = view.bounds.size;
+	[view cacheDisplayInRect:view.bounds toBitmapImageRep:front];
+	// The strongest color where the art is.
+	NSColor *art = nil;
+	for (NSInteger y = 30; y < 200; y += 10) for (NSInteger x = 24; x < 220; x += 10) {
+		NSColor *here = [front colorAtX:x * kScale y:y * kScale];
+		if (here.alphaComponent > 0.9 && (!art || here.saturationComponent > art.saturationComponent)) art = here;
+	}
+	if (!art) return nil;
+	[NSGraphicsContext saveGraphicsState];
+	NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:whole];
+	NSGraphicsContext.currentContext.imageInterpolation = NSImageInterpolationHigh;
+	[art setFill];
+	NSRectFill(NSMakeRect(0, 0, kWide * kScale, kTall * kScale));
+	NSRect middle = NSMakeRect((kWide - kCardWidth) / 2 * kScale, (kTall - kCardHeight) / 2 * kScale, kCardWidth * kScale, kCardHeight * kScale);
+	[[NSBezierPath bezierPathWithRoundedRect:middle xRadius:6 * kScale yRadius:6 * kScale] addClip];
+	[front drawInRect:middle fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:NO hints:nil];
+	[NSGraphicsContext restoreGraphicsState];
+	return (__bridge id)whole.CGImage;
+}
+
 #pragma mark - What's on the card
 
 // Only what Arc itself can have saved: it looks these up without checking.
@@ -211,27 +250,46 @@ static BOOL Valid(NSDictionary *design) {
 	return palette.integerValue >= 0 && palette.integerValue < 8 && [@[@"Shape1", @"Shape2", @"Shape3", @"Shape4"] containsObject:design[@"shapeName"] ?: @""];
 }
 
-static NSDictionary *NewDesign(void) {
-	if (!Ready()) return nil;
-	uint8_t *made = Configuration(@"", NSDate.date, nil);
+static NSDictionary *DesignOf(const uint8_t *made) {
 	const int32_t *fields = (const int32_t *)gArc.configurationType(0).type; // the offset of each field is in the type
 	const String *shape = (const String *)(made + 0x10), *title = (const String *)(made + 0x20);
 	NSDictionary *design = @{
-		@"paletteNumber": @(*(const int64_t *)made),
+		@"paletteNumber": @(*(const int64_t *)(const void *)made),
 		@"shapeName": (__bridge_transfer NSString *)gArc.stringTo(shape->a, shape->b),
 		@"title": (__bridge_transfer NSString *)gArc.stringTo(title->a, title->b),
 		@"backgroundBlobInfo": [(__bridge_transfer NSArray *)gArc.arrayTo(*(const uint64_t *)(made + fields[0x34 / 4]), gArc.intType) copy],
 	};
-	free(made);
 	return Valid(design) ? design : nil;
+}
+// Arc's own generator always picks the first of its four shapes, so the shape is picked here: one of the others each time.
+static NSDictionary *WithNewShape(NSDictionary *design, NSDictionary *before) {
+	NSMutableArray<NSString *> *shapes = [@[@"Shape1", @"Shape2", @"Shape3", @"Shape4"] mutableCopy];
+	[shapes removeObject:before[@"shapeName"] ?: @""];
+	NSMutableDictionary *changed = [design mutableCopy];
+	changed[@"shapeName"] = shapes[arc4random_uniform((uint32_t)shapes.count)];
+	return design ? changed : nil;
+}
+static void Forget(void *configuration) { // a value of Arc's type, but not its memory
+	const void *type = gArc.configurationType(0).type;
+	((void (***)(void *, const void *))type)[-1][1](configuration, type);
+}
+static NSDictionary *NewDesign(NSDictionary *before) {
+	if (!Ready()) return nil;
+	void *made = Configuration(@"", NSDate.date, nil);
+	NSDictionary *design = WithNewShape(DesignOf(made), before);
+	Forget(made);
+	free(made);
+	return design;
 }
 
 static NSString *Folder(NSString *name) {
 	return [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:name];
 }
 
+static NSString *OwnFolder(void) { return Folder(NSBundle.mainBundle.infoDictionary[@"CFBundleName"] ?: @"ArcMod"); }
+
 static NSDictionary *ArcDesign(void) {
-	NSData *data = [NSData dataWithContentsOfFile:[Folder(NSBundle.mainBundle.infoDictionary[@"CFBundleName"] ?: @"ArcMod") stringByAppendingPathComponent:@"StorableMembershipCard.json"]];
+	NSData *data = [NSData dataWithContentsOfFile:[OwnFolder() stringByAppendingPathComponent:@"StorableMembershipCard.json"]];
 	NSDictionary *design = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
 	return Valid(design) ? design : nil;
 }
@@ -250,19 +308,83 @@ static NSString *Name(void) {
 	NSString *name = Saved(@"name", NSString.class) ?: NSFullUserName();
 	return name.length ? name : @"Arc Member";
 }
-// The day Arc was first opened on this Mac is the closest thing to the day the user joined that's here.
+// Whether an import from Arc filled this copy: it leaves what was here before in a folder (tools/import-arc-data.ts), and brings Arc's card.
+static BOOL FromArc(void) {
+	if (!ArcDesign()) return NO;
+	for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:OwnFolder() error:NULL])
+		if ([name hasPrefix:@"pre-import-"]) return YES;
+	return NO;
+}
+static NSDate *Made(NSString *folder) { return [NSFileManager.defaultManager attributesOfItemAtPath:folder error:NULL].fileCreationDate; }
+// For someone who brought their Arc along, the day Arc was first opened on this Mac: the closest thing to the day they joined that's here.
+// Without an import, an Arc that happens to be on the Mac says nothing about them, so it's the day they started with ArcMod.
 static NSDate *Joined(void) {
 	NSDate *saved = Saved(@"joined", NSDate.class);
-	for (NSString *folder in @[@"Arc", NSBundle.mainBundle.infoDictionary[@"CFBundleName"] ?: @"ArcMod"])
-		saved = saved ?: [NSFileManager.defaultManager attributesOfItemAtPath:Folder(folder) error:NULL].fileCreationDate;
-	return saved ?: NSDate.date;
+	if (saved && ![Saved(@"joinedByItself", NSNumber.class) boolValue]) return saved;
+	NSDate *arc = FromArc() ? Made(Folder(@"Arc")) : nil;
+	if (arc || !saved) {
+		// A folder that was copied here can be older than ArcMod itself (28 November 2026).
+		NSDate *own = Made(OwnFolder());
+		saved = arc ?: (own.timeIntervalSince1970 >= 1795824000 ? own : NSDate.date);
+		Save(@"joined", saved);
+		Save(@"joinedByItself", arc ? nil : @YES); // an import that comes later still counts
+	}
+	return saved;
 }
 static NSDictionary *Design(void) {
 	NSDictionary *design = Saved(@"design", NSDictionary.class);
 	if (Valid(design)) return design;
 	design = ArcDesign();
-	if (!design && (design = NewDesign())) Save(@"design", design);
+	if (!design && (design = NewDesign(nil))) Save(@"design", design);
 	return design;
+}
+
+NSNotificationName const ArcModMemberNameChanged = @"ArcModMemberNameChanged";
+static void NameChanged(void) { [NSNotificationCenter.defaultCenter postNotificationName:ArcModMemberNameChanged object:nil]; }
+
+#pragma mark - The welcome's card
+
+@interface ArcModCardFlipped : NSView
+@end
+@interface ArcModMemberPane : ArcModCardFlipped
+- (void)showCard;
+@end
+static __weak ArcModMemberPane *gPane;
+
+// The welcome's last page shows a card too, which Arc makes for the account it expects: here it had no name, and a date and a design that were
+// nobody's. tools/welcome-card-bridge.ts calls this right before Arc makes the view of that card, and of the picture its button saves, so both
+// are the card in Settings. Arc still makes the new designs for the dice there; one that's new is kept.
+static NSMutableDictionary<NSDictionary *, NSDictionary *> *gWelcomeDesigns; // Arc's, and what's shown for each
+static NSDictionary *gWelcomeDesign; // the last
+
+void ArcModForgetWelcomeCard(void) { gWelcomeDesigns = nil; gWelcomeDesign = nil; }
+
+__attribute__((visibility("default"), used)) void ArcModWelcomeCard(void *card, void *around);
+void ArcModWelcomeCard(void *card, void *around) {
+	if (!Ready() || !NSThread.isMainThread) return;
+	NSDictionary *arcs = DesignOf(card);
+	if (!arcs) return;
+	NSDictionary *design = gWelcomeDesigns[arcs];
+	if (!design) {
+		// The first is the user's own, or a new one. The ones after it are the dice's.
+		design = gWelcomeDesign ? WithNewShape(arcs, gWelcomeDesign) : Design();
+		if (!design) return;
+		if (gWelcomeDesign) dispatch_async(dispatch_get_main_queue(), ^{ // not while SwiftUI is drawing
+			Save(@"design", design);
+			[gPane showCard];
+		});
+		gWelcomeDesigns = gWelcomeDesigns ?: [NSMutableDictionary new];
+		gWelcomeDesigns[arcs] = gWelcomeDesign = design;
+	}
+	size_t size = SizeOf(gArc.configurationType(0).type);
+	void *places[] = {card, around};
+	for (int i = 0; i < 2; i++) {
+		if (!places[i]) continue;
+		void *ours = Configuration(Name(), Joined(), design);
+		Forget(places[i]);
+		memcpy(places[i], ours, size);
+		free(ours);
+	}
 }
 
 #pragma mark - The page
@@ -273,8 +395,6 @@ BOOL ArcModMemberCardAvailable(void) { return Ready(); }
 NSString *ArcModMemberName(void) { return Name(); }
 NSString *ArcModChosenName(void) { return Saved(@"name", NSString.class); }
 
-@interface ArcModCardFlipped : NSView
-@end
 @implementation ArcModCardFlipped
 - (BOOL)isFlipped { return YES; }
 @end
@@ -418,10 +538,6 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 	}
 	[super drawRect:dirtyRect];
 }
-@end
-
-@interface ArcModMemberPane : ArcModCardFlipped
-@property (nonatomic, copy) void (^changed)(void);
 @end
 
 @implementation ArcModMemberPane {
@@ -586,7 +702,7 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 - (NSString *)pictureKey {
 	NSDate *joined = Joined();
 	NSInteger years = [NSCalendar.currentCalendar components:NSCalendarUnitYear fromDate:joined toDate:NSDate.date options:0].year; // there's a stamp for each
-	return [NSString stringWithFormat:@"1|%@|%.0f|%ld|%@|%@|%@|%@", Name(), joined.timeIntervalSince1970, (long)years, _design[@"title"], _design[@"shapeName"], _design[@"paletteNumber"], [_design[@"backgroundBlobInfo"] componentsJoinedByString:@","]];
+	return [NSString stringWithFormat:@"2|%@|%.0f|%ld|%@|%@|%@|%@", Name(), joined.timeIntervalSince1970, (long)years, _design[@"title"], _design[@"shapeName"], _design[@"paletteNumber"], [_design[@"backgroundBlobInfo"] componentsJoinedByString:@","]];
 }
 - (void)prepareSoon:(NSUInteger)round {
 	if (_art || _preparing || round != _round || !_card || !self.window.visible) return;
@@ -607,13 +723,19 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 	NSString *key = self.pictureKey, *folder = Folder(NSBundle.mainBundle.infoDictionary[@"CFBundleName"] ?: @"ArcMod"), *file = [folder stringByAppendingPathComponent:@"ArcMod Card.png"];
 	__weak ArcModMemberPane *weak = self;
 	void (^done)(ArcModCardArt *) = ^(ArcModCardArt *art) { ArcModMemberPane *pane = weak; if (pane && round == pane->_round) [pane prepared:art]; };
-	void (^make)(void) = ^{
+	__block __weak void (^weakMake)(BOOL);
+	void (^make)(BOOL) = ^(BOOL plain) {
 		ArcModMemberPane *pane = weak;
 		if (!pane || round != pane->_round) return;
-		NSImage *picture = SharePicture(Name(), Joined(), pane->_design);
-		id image = (__bridge id)[picture CGImageForProposedRect:NULL context:nil hints:nil];
+		NSImage *picture = plain ? nil : SharePicture(Name(), Joined(), pane->_design);
+		id image = plain ? PlainPicture(Name(), Joined(), pane->_design) : (__bridge id)[picture CGImageForProposedRect:NULL context:nil hints:nil];
+		void (^again)(BOOL) = weakMake; // while this runs, so it's there
 		dispatch_async(queue, ^{
 			ArcModCardArt *art = [ArcModCardArt artFromImage:(__bridge CGImageRef)image];
+			if (!art && !plain) return dispatch_async(dispatch_get_main_queue(), ^{
+				Log(@"Arc's picture of the card is blank; making a plainer one");
+				again(YES);
+			});
 			BOOL wrote = [art.png writeToFile:file options:NSDataWritingAtomic error:NULL];
 			dispatch_async(dispatch_get_main_queue(), ^{
 				ArcModMemberPane *now = weak;
@@ -622,10 +744,11 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 			});
 		});
 	};
-	if (![Saved(@"picture", NSString.class) isEqual:key]) return make();
+	weakMake = make;
+	if (![Saved(@"picture", NSString.class) isEqual:key]) return make(NO);
 	dispatch_async(queue, ^{
 		ArcModCardArt *art = [ArcModCardArt artFromFile:file];
-		dispatch_async(dispatch_get_main_queue(), ^{ if (art) done(art); else make(); });
+		dispatch_async(dispatch_get_main_queue(), ^{ if (art) done(art); else make(NO); });
 	});
 }
 - (void)prepared:(ArcModCardArt *)art {
@@ -689,11 +812,7 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 }
 
 - (void)shuffle:(__unused id)sender {
-	NSDictionary *design = nil;
-	for (int attempt = 0; attempt < 4; attempt++) {
-		design = NewDesign();
-		if (!design || !_design || ![design[@"paletteNumber"] isEqual:_design[@"paletteNumber"]] || ![design[@"shapeName"] isEqual:_design[@"shapeName"]]) break;
-	}
+	NSDictionary *design = NewDesign(_design);
 	if (!design) return;
 	Save(@"design", design);
 	[self showCard];
@@ -728,22 +847,21 @@ static NSView *Box(NSArray<NSView *> *rows, CGFloat spacing) {
 		NSString *text = [name.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 		Save(@"name", text.length ? text : nil);
 		Save(@"joined", joined.dateValue);
+		Save(@"joinedByItself", nil);
+		NameChanged();
 		[self showCard];
-		if (self.changed) self.changed();
 	}];
 }
 @end
 
-static __weak ArcModMemberPane *gPane;
 void ArcModSetMemberName(NSString *name) {
 	Save(@"name", name.length ? name : nil);
+	NameChanged();
 	[gPane showCard]; // Settings may be open behind the welcome
-	if (gPane.changed) gPane.changed();
 }
 
-NSView *ArcModBuildMemberPane(ArcModMemberRows rows, id receiver, void (^changed)(void)) {
+NSView *ArcModBuildMemberPane(ArcModMemberRows rows, id receiver) {
 	ArcModMemberPane *pane = [[ArcModMemberPane alloc] initWithFrame:NSMakeRect(0, 0, 684, ArcModMemberPaneHeight)];
-	pane.changed = changed;
 	gPane = pane;
 	[pane build:rows receiver:receiver];
 	return pane;

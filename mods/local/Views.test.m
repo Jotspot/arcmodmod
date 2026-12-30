@@ -26,6 +26,45 @@ static void Settings(NSAppearanceName look, NSString *name) {
 	Draw(window.contentView, name);
 }
 
+// Settings ask the engine what it can do. This one only has the names, and Netflix and Spotify on its list.
+static NSArray *Listed(__unused id self, __unused SEL _cmd) { return @[@"netflix.com", @"spotify.com"]; }
+static void Nothing(__unused id self, __unused SEL _cmd) {}
+static void AddEngine(void) {
+	NSDictionary *classes = @{@"ArcWebContents": @[@"setUrl:", @"url", @"nativeView", @"navigationController", @"setMuted:", @"muted", @"focusPage", @"close", @"executeJavascript:completion:"],
+		@"WebContentsHostView": @[@"hostPageView:"], @"ArcWebContentsNavigationController": @[@"load:initiatorOrigin:", @"goBack", @"goForward", @"reload"]};
+	for (NSString *name in classes) {
+		Class made = objc_allocateClassPair(NSObject.class, name.UTF8String, 0);
+		for (NSString *method in classes[name]) class_addMethod(made, NSSelectorFromString(method), (IMP)Nothing, "v@:");
+		objc_registerClassPair(made);
+		if (![name isEqual:@"ArcWebContents"]) continue;
+		class_addMethod(object_getClass(made), NSSelectorFromString(@"arcmodFairPlayServices"), (IMP)Listed, "@@:");
+		class_addMethod(object_getClass(made), NSSelectorFromString(@"arcmodPlaysFairPlay:"), (IMP)Nothing, "v@:");
+	}
+}
+static NSPopUpButton *Menu(NSView *view, NSString *service) {
+	if ([view isKindOfClass:NSPopUpButton.class] && [view.identifier isEqual:service]) return (NSPopUpButton *)view;
+	for (NSView *part in view.subviews) { NSPopUpButton *found = Menu(part, service); if (found) return found; }
+	return nil;
+}
+static void Sites(NSAppearanceName look, NSString *name) {
+	ArcModStreamingSheet *sheet = ArcModMakeStreamingSheet();
+	gStreamingSheet = sheet;
+	sheet.appearance = [NSAppearance appearanceNamed:look];
+	Wait(0.1);
+	Draw(sheet.contentView, name);
+	NSPopUpButton *menu = Menu(sheet.contentView, @"disneyplus.com");
+	Check([menu.titleOfSelectedItem isEqual:@"Automatic"] && [menu indexOfItemWithTitle:@"Chromium with FairPlay"] < 0, @"Disney+ is on Automatic, without FairPlay");
+	Check([Menu(sheet.contentView, @"netflix.com") indexOfItemWithTitle:@"Chromium with FairPlay"] > 0, @"Netflix has it");
+	[sheet.list.contentView scrollToPoint:NSMakePoint(0, 120)];
+	[menu selectItemWithTitle:@"Chromium"];
+	[gSettingsTarget pickLayer:menu];
+	Wait(0.1);
+	Check([Menu(sheet.contentView, @"disneyplus.com").titleOfSelectedItem isEqual:@"Chromium"], @"a choice shows at once in the open sheet");
+	Check(fabs(NSMinY(sheet.list.contentView.bounds) - 120) < 1, @"which stays where it was scrolled to");
+	[gSettingsTarget resetStreamingSites:nil];
+	Check([Menu(sheet.contentView, @"disneyplus.com").titleOfSelectedItem isEqual:@"Automatic"], @"and Reset puts it back");
+}
+
 int main(int argc, char **argv) {
 	@autoreleasepool {
 		if (argc < 2) return 2;
@@ -34,6 +73,10 @@ int main(int argc, char **argv) {
 		NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
 		[defaults removePersistentDomainForName:NSBundle.mainBundle.bundleIdentifier];
 		gSettingsTarget = [ArcModSettingsTarget new];
+		AddEngine();
+		[defaults setBool:YES forKey:ArcModFairPlayKey];
+		Sites(NSAppearanceNameAqua, @"sites-light");
+		Sites(NSAppearanceNameDarkAqua, @"sites-dark");
 
 		Check(!ArcModIconBadgeShown() && !ArcModSidebarMarkerShown(), @"no badges by default");
 		[defaults setBool:NO forKey:ArcModHideIconBadgeKey];

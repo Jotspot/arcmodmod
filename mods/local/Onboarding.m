@@ -434,6 +434,8 @@ void ArcModCloseOnboarding(void) {
 	[gWatch invalidate];
 	gWatch = nil;
 	gFirstFavorites = nil;
+	// Skipped with a name in the field: it's still the name that was meant.
+	if (gNamePage.superview && gNamePage.typedName.length) ArcModSetMemberName(gNamePage.typedName);
 	ShowOthers();
 	SetVisible(NO);
 	ArcModLogLine(@"welcome", @"closed");
@@ -768,6 +770,7 @@ BOOL ArcModShowOnboarding(BOOL importsAllowed, BOOL asked) {
 	gImportLater = nil;
 	gImportsAllowed = importsAllowed;
 	gHidden = [NSMutableArray new];
+	ArcModForgetWelcomeCard();
 	MakeShorter();
 	SendAction(AuthStore(), NULL, 0, (const int[][2]){{kAuthAction, kActionReset}}, 1); // from the start, also the second time
 	SetVisible(YES);

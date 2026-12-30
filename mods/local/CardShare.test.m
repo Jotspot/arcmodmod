@@ -114,6 +114,8 @@ int main(int count, const char **arguments) { @autoreleasepool {
 	NSRect card = NSMakeRect(35, 50, 240, 360);
 NSImage *odd = [NSImage imageWithSize:NSMakeSize(100, 100) flipped:NO drawingHandler:^BOOL(NSRect rect) { NSRectFill(rect); return YES; }];
 	Check(@"a picture that isn't Arc's is refused", ![ArcModCardArt artFromImage:[odd CGImageForProposedRect:NULL context:nil hints:nil]] && ![ArcModCardStage showOver:page art:nil card:card save:nil closed:nil] && !page.subviews.count);
+	NSImage *black = [NSImage imageWithSize:NSMakeSize(412, 531) flipped:NO drawingHandler:^BOOL(NSRect rect) { [NSColor.blackColor setFill]; NSRectFill(rect); return YES; }];
+	Check(@"nor is a black one, as Arc makes on some Macs", ![ArcModCardArt artFromImage:[black CGImageForProposedRect:NULL context:nil hints:nil]]);
 	__block ArcModCardArt *gArt = nil;
 	NSImage *arcs = count > 2 ? [[NSImage alloc] initWithContentsOfFile:@(arguments[2])] : ArcPicture();
 	id image = (__bridge id)[arcs CGImageForProposedRect:NULL context:nil hints:nil];

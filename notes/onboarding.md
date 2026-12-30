@@ -68,7 +68,11 @@ Every other window is put away (`orderOut:`) while the welcome is open and comes
 
 Between the animation and the setup Arc shows its sign-up form. `NamePage.m` covers that form with one field, the name for the member card
 and the last page's greeting. It's kept in ArcMod's settings (`ArcModSetMemberName`), is empty until the user chose one, and nothing is
-sent. Skipping it leaves the Mac account's full name (`NSFullUserName`), as before.
+sent. Skipping it leaves the Mac account's full name (`NSFullUserName`), as before, unless a name was already typed.
+
+The last page's card, and the picture made from it, were Arc's own: no name, and a date and design that Settings didn't have.
+`tools/welcome-card-bridge.ts` sends both calls through `ArcModWelcomeCard` (`MemberCard.m`), which fills in the name, the date and the saved
+design. Its dice keeps the new design for Settings. Checked by calling it in a locked copy, not yet in a real welcome.
 
 ## Importing in a test copy
 

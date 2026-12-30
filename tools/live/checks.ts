@@ -1607,8 +1607,8 @@ const protectedMedia: Group = { name: "protected media", run: async (site, repor
     const broken = await drm("refuse");
     if (broken !== undefined) return broken;
     if (await offer(8) === undefined) return "no offer after the license was refused";
-    const pressed = await probe({ do: "button", window: "", title: "Use Safari's Engine" });
-    if (pressed?.pressed !== true && pressed?.pressed !== 1) return "the offer has no Use Safari's Engine button";
+    const pressed = await probe({ do: "button", window: "", title: "Use WebKit" });
+    if (pressed?.pressed !== true && pressed?.pressed !== 1) return "the offer has no Use WebKit button";
     if (!await onScreen("a020c0", 0.5)) return "the page isn't in Safari's engine after accepting";
     const kept = record();
     return /layer = safari/.test(kept) && /why = picked/.test(kept) ? undefined : `the answer wasn't kept: ${kept}`;
@@ -1653,7 +1653,7 @@ const protectedMedia: Group = { name: "protected media", run: async (site, repor
     await Bun.sleep(2500);
     await tell(`tell front window to make new tab with properties {URL:"${site.url}/drm?mode=refuse"}`);
     if (await offer(15) === undefined) return "no offer after the license was refused";
-    await probe({ do: "button", window: "", title: "Use Safari's Engine" });
+    await probe({ do: "button", window: "", title: "Use WebKit" });
     if (!await onScreen("a020c0", 0.5)) return "the page isn't in Safari's engine after accepting";
     const kept = record();
     return kept === "nothing" ? undefined : `it was saved: ${kept}`;
@@ -1678,7 +1678,7 @@ const protectedMedia: Group = { name: "protected media", run: async (site, repor
     if (await offer(10) === undefined) return "no offer after three licenses never came";
     const refused = await openTab(`${site.url}/drm?mode=refuse`);
     if (await waitFor(async () => /why = refused/.test(record()) ? true : undefined, 12) === undefined) return `the second tab didn't move the service: ${record()}`;
-    await probe({ do: "button", window: "", title: "Use Safari's Engine" });
+    await probe({ do: "button", window: "", title: "Use WebKit" });
     await Bun.sleep(1500);
     if (await offer(1) !== undefined) return "it says that nothing worked";
     await closeTab(refused.target);
@@ -1687,7 +1687,7 @@ const protectedMedia: Group = { name: "protected media", run: async (site, repor
     return moved === undefined ? "the tab isn't in Safari's engine after a yes" : /why = picked/.test(kept) ? undefined : `the answer wasn't kept: ${kept}`;
   }));
   const did = (reply: Record<string, unknown> | undefined, what: string): boolean => reply?.[what] === true || reply?.[what] === 1;
-  const pressYes = async (): Promise<boolean> => did(await probe({ do: "button", window: "", title: "Use Safari's Engine" }), "pressed");
+  const pressYes = async (): Promise<boolean> => did(await probe({ do: "button", window: "", title: "Use WebKit" }), "pressed");
   const covered = async (): Promise<boolean> => ((await probe({ do: "views", match: "ArcModStreamView" }))?.views as unknown[] | undefined ?? []).length > 0;
   const saved = (): string => output(["defaults", "read", bundleId, "ArcModStreamingServices"]).replace(/\s+/g, " ");
   // "0.0.1" stands in for example.com, and 127.0.0.1 for watch.example.com: a saved site counts for what ends in its name.
@@ -1701,7 +1701,7 @@ const protectedMedia: Group = { name: "protected media", run: async (site, repor
       if (await offer(8) === undefined) return "no offer after the license was refused";
       if (!did(await probe({ do: "pick way", service: "0.0.1", way: meanwhile }), "picked")) return "nothing was picked";
       if (await covered()) return "it moved before the answer, so this says nothing";
-      if (!await pressYes()) return "the offer has no Use Safari's Engine button";
+      if (!await pressYes()) return "the offer has no Use WebKit button";
       if (!await onScreen("a020c0", 0.5)) return "the page isn't in Safari's engine after accepting";
       return new RegExp(`"${under.replaceAll(".", "\\.")}" = \\{[^}]*layer = safari;[^}]*why = picked;`).test(saved()) ? undefined : `the answer wasn't kept for ${under}: ${saved()}`;
     }));
@@ -1712,7 +1712,7 @@ const protectedMedia: Group = { name: "protected media", run: async (site, repor
     if (broken !== undefined) return broken;
     if (await offer(8) === undefined) return "no offer after the license was refused";
     if (!did(await probe({ do: "safari engine", on: false }), "set")) return "the switch wasn't found";
-    if (!await pressYes()) return "the offer has no Use Safari's Engine button";
+    if (!await pressYes()) return "the offer has no Use WebKit button";
     const said = await waitFor(async () => JSON.stringify((await probe({ do: "sheet" }))?.texts ?? []).includes("Safari's engine is switched off") ? true : undefined, 5);
     if (said === undefined) return "it says nothing";
     if (await covered() || record() !== "nothing") return `it moved all the same: ${record()}`;
@@ -1731,7 +1731,7 @@ const protectedMedia: Group = { name: "protected media", run: async (site, repor
       .some((window) => window.window.startsWith("Settings.") && window.controls.some((control) => control.value === service));
     if (await waitFor(async () => await row("Netflix") ? true : undefined, 6) === undefined) return "the pane shows no services";
     if (await row("127.0.0.1")) return "the site was there before the answer";
-    if (!await pressYes()) return "the offer has no Use Safari's Engine button";
+    if (!await pressYes()) return "the offer has no Use WebKit button";
     return await waitFor(async () => await row("127.0.0.1") ? true : undefined, 5) === undefined ? "the pane still shows the services from before" : undefined;
   }));
   await start();

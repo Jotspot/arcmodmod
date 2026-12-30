@@ -51,7 +51,7 @@ int main(void) {
 
 		NSArray<ArcModReleaseSource *> *sources = [ArcModReleaseSource sourcesWithInfo:@{@"ArcModVersion": @"v0.2.4"}]; // rows doesn't keep it
 		ArcModMemberRows rows = { .updatesOn = YES, .updatesAllowed = YES, .importAllowed = YES, .sources = sources };
-		NSView *pane = ArcModBuildMemberPane(rows, nil, nil);
+		NSView *pane = ArcModBuildMemberPane(rows, nil);
 		assert(ArcModOpenMemberPage(tabs, pane));
 		[tabs layoutSubtreeIfNeeded];
 
@@ -95,7 +95,7 @@ int main(void) {
 		NSWindow *window = [[NSWindow alloc] initWithContentRect:root.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO]; // never shown
 		window.releasedWhenClosed = NO;
 		window.contentView = root;
-		NSImage *picture = [NSImage imageWithSize:NSMakeSize(412, 531) flipped:NO drawingHandler:^BOOL(NSRect rect) { [NSColor.blueColor setFill]; NSRectFill(rect); return YES; }];
+		NSImage *picture = [NSImage imageWithSize:NSMakeSize(412, 531) flipped:NO drawingHandler:^BOOL(NSRect rect) { [NSColor.blueColor setFill]; NSRectFill(rect); [NSColor.whiteColor setFill]; NSRectFill(NSInsetRect(rect, 86, 86)); return YES; }];
 		ArcModCardArt *art = [ArcModCardArt artFromImage:[picture CGImageForProposedRect:NULL context:nil hints:nil]];
 		NSView *live = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 360)];
 		[pane addSubview:live];

@@ -98,6 +98,25 @@ static id Colors(CGImageRef whole) {
 	return Finish(context);
 }
 
+// On some Macs, Arc's picture comes out as one black sheet. A card always has its paper, its art and its words, so a picture that's almost
+// all one color isn't one. Nor is one with black around the card: that's always one of its colors.
+static BOOL Blank(CGImageRef whole) {
+	enum { kAcross = 41, kDown = 53 };
+	CGContextRef context = Canvas(kAcross, kDown);
+	if (!context) return NO;
+	CGContextDrawImage(context, CGRectMake(0, 0, kAcross, kDown), whole);
+	const uint8_t *bytes = CGBitmapContextGetData(context);
+	size_t row = CGBitmapContextGetBytesPerRow(context);
+	int least[4] = {255, 255, 255, 255}, most[4] = {0}, edge = 0; // the last: the brightest of what's around the card
+	for (size_t y = 0; y < kDown; y++) for (size_t x = 0; x < kAcross; x++) for (size_t c = 0; c < 4; c++) {
+		int value = bytes[y * row + x * 4 + c];
+		least[c] = MIN(least[c], value), most[c] = MAX(most[c], value);
+		if (c < 3 && (x < 4 || x >= kAcross - 4 || y < 4 || y >= kDown - 4)) edge = MAX(edge, value);
+	}
+	CGContextRelease(context);
+	return most[3] < 128 || edge < 24 || MAX(most[0] - least[0], MAX(most[1] - least[1], most[2] - least[2])) < 24;
+}
+
 @implementation ArcModCardArt {
 	@public
 	id _face, _reverse, _ground; // both sides, and the colors behind
@@ -120,7 +139,7 @@ static id Colors(CGImageRef whole) {
 	CGContextDrawImage(context, CGRectMake(0, 0, wide, tall), lazy);
 	id flat = Finish(context);
 	CGImageRef whole = (__bridge CGImageRef)flat;
-	if (!whole) return nil;
+	if (!whole || Blank(whole)) return nil;
 	CGRect card = CGRectMake((wide - kCardWide * scale) / 2, (tall - kCardTall * scale) / 2, kCardWide * scale, kCardTall * scale);
 	id cut = CFBridgingRelease(CGImageCreateWithImageInRect(whole, CGRectIntegral(card))), ground = Colors(whole);
 	if (!cut || !ground) return nil;

@@ -103,8 +103,8 @@ static NSColor *Tint(NSString *name, NSColor *otherwise) { return [NSColor color
 	[self check];
 	return self;
 }
-- (NSString *)name { return [self.field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]; }
-- (void)check { self.next.enabled = self.name.length > 0; }
+- (NSString *)typedName { return [self.field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]; }
+- (void)check { self.next.enabled = self.typedName.length > 0; }
 - (void)controlTextDidChange:(__unused NSNotification *)note { [self check]; }
 - (void)keepFocus {
 	id first = self.window.firstResponder;
@@ -113,7 +113,7 @@ static NSColor *Tint(NSString *name, NSColor *otherwise) { return [NSColor color
 }
 - (void)mouseDown:(__unused NSEvent *)event {} // not for the form underneath
 - (void)next:(__unused id)sender {
-	NSString *name = self.name;
+	NSString *name = self.typedName;
 	void (^done)(NSString *) = self.done;
 	if (!name.length || !done) return;
 	self.done = nil;

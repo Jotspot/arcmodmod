@@ -61,7 +61,10 @@ Arc picks one by length and sets it as the tab's name. A tab that already has a 
   (`0x102bfad24`). Checked by calling Arc's reader itself, outside the app.
 - **Quotes** (`mods/local/AskPage.m`): Ask on Page gets the page's HTML (`0x10054e18c`), including text that isn't on screen. The script is swapped for one
   that puts ⟦hidden⟧ marks around it in a copy. Each `<excerpt>` in the answer is then checked against the visible text: shortened to the part
-  that's there, or left out.
+  that's there, or left out. Case, quote marks, dashes and spaces may differ; the quote is then given in the page's own letters, as Arc looks for
+  exactly those ("Quote not found" otherwise).
+- **Only from the page:** the schema asks for `onPage` before `answer`. When it's false, the answer is cut to its first sentence, that the page doesn't
+  say. A page without text is answered without an agent. Checked with `agy` on seven made-up questions (2026-12-30).
 - **Ask on Page's answer** is shown as Claude Code writes it, a sentence or a checked quote at a time (`StreamClaude`, `ReadyPart`): first words after 2.0-3.7 s, all of it
   after 2.7-4.4 s. Before, the panel stayed empty for 3-10 s. After a long page Haiku sometimes repeats the JSON schema, so the format is given again at the end, nothing is shown
   before the first real key, and a reply that isn't usable is asked for again without streaming.

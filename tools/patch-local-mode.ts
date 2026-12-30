@@ -11,6 +11,7 @@ import { finalApp, stagedApp } from "./build-paths";
 import { boostsPatches } from "./boosts-bridge";
 import { documentsPatches } from "./documents-bridge";
 import { readerRowPatches } from "./reader-row-patch";
+import { welcomeCardPatches } from "./welcome-card-bridge";
 import { updateCardPatches } from "./update-card-patch";
 import { calendarColorBridge, calendarColorBridgeAddress, calendarColorSites } from "./calendar-color-bridge";
 import { savedIconsBridge, savedIconsBridgeAddress, savedIconsOriginal, savedIconsReplacement, savedIconsSite } from "./saved-icons-bridge";
@@ -390,6 +391,7 @@ export const patches: readonly Patch[] = [
   ...documentsPatches,
   ...updateCardPatches,
   ...readerRowPatches,
+  ...welcomeCardPatches,
 ];
 
 export const patchLocalMode = (source: Buffer): Buffer => {

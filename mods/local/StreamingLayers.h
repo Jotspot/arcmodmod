@@ -41,6 +41,9 @@ BOOL ArcModOldListMissesOne(NSUserDefaults *defaults);
 - (void)forget:(NSString *)service;
 // The services with something of their own to show: the built-in ones first, then what was picked or learned.
 - (NSArray<NSString *> *)services;
+// Arc Mod Mod up to v1.3.0 saved the services that start in Safari's engine as if someone had picked that, so Reset and Automatic sent them to
+// the normal tab, which can't play them. Those records go: it's where they start anyway.
+- (void)dropFirstPicks;
 - (void)reset;
 @end
 

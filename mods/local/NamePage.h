@@ -6,4 +6,6 @@
 - (instancetype)initWithName:(NSString *)name done:(void (^)(NSString *name))done;
 /// Arc's form underneath takes the keyboard when it appears; this takes it back.
 - (void)keepFocus;
+/// What's in the field now, for when the page goes without its button.
+@property (nonatomic, readonly) NSString *typedName;
 @end

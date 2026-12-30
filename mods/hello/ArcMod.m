@@ -17,6 +17,7 @@
 #import "../local/AutoPicture.h"
 #import "../local/ClipImage.h"
 #import "../local/UpdateCard.h"
+#import "../local/UpdateWarning.h"
 #import "../local/LowData.h"
 #import "../local/Reader.h"
 #import "../local/AddressRoutes.h"
@@ -294,6 +295,21 @@ static BOOL ArcModApplyAppName(void) {
 	}
 	if (failed) ArcModLog(@"app name: couldn't write every InfoPlist.strings in %@", resources);
 	return !failed;
+}
+
+// macOS reads those files when an app opens, so a new name, or one whose files an update left out, would only be seen the next time. This tells it the name now,
+// as Chromium does for its own programs.
+static void ArcModShowAppName(void) {
+	if (!ArcModIsEverydayBuild()) return;
+	NSString *name = [NSUserDefaults.standardUserDefaults stringForKey:ArcModAppNameKey];
+	if (!name.length) name = @"ArcMod";
+	if ([NSRunningApplication.currentApplication.localizedName isEqualToString:name]) return;
+	CFTypeRef (*current)(void) = (CFTypeRef (*)(void))dlsym(RTLD_DEFAULT, "_LSGetCurrentApplicationASN");
+	OSStatus (*set)(int, CFTypeRef, CFStringRef, CFTypeRef, CFDictionaryRef *) = (OSStatus (*)(int, CFTypeRef, CFStringRef, CFTypeRef, CFDictionaryRef *))dlsym(RTLD_DEFAULT, "_LSSetApplicationInformationItem");
+	const CFStringRef *key = (const CFStringRef *)dlsym(RTLD_DEFAULT, "_kLSDisplayNameKey");
+	CFTypeRef app = current && set && key ? current() : NULL;
+	OSStatus status = app ? set(-2, app, *key, (__bridge CFStringRef)name, NULL) : -1;
+	if (status) ArcModLog(@"app name: shown from the next launch (%d)", (int)status);
 }
 
 // One Little Arc (the default): a link replaces the page in Little Arc. Off: Arc's own behavior, a Little Arc for each
@@ -621,10 +637,11 @@ static void ArcModRename(NSString *name) {
 	if (name.length > 40) name = [name substringWithRange:[name rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 40)]];
 	if (!name.length || [name isEqualToString:@"ArcMod"]) [NSUserDefaults.standardUserDefaults removeObjectForKey:ArcModAppNameKey];
 	else [NSUserDefaults.standardUserDefaults setObject:name forKey:ArcModAppNameKey];
+	ArcModShowAppName();
 	if (ArcModApplyAppName()) return;
 	NSAlert *failure = [NSAlert new];
 	failure.messageText = @"Couldn't rename ArcMod";
-	failure.informativeText = [NSString stringWithFormat:@"ArcMod couldn't write its name into %@. Rebuild ArcMod to apply it.", NSBundle.mainBundle.bundlePath];
+	failure.informativeText = [NSString stringWithFormat:@"macOS didn't let ArcMod change %@, so Finder keeps the old name. Allow ArcMod in System Settings \u2192 Privacy & Security \u2192 App Management, then rename it again.", NSBundle.mainBundle.bundlePath];
 	[failure runModal];
 }
 
@@ -691,7 +708,7 @@ static void ArcModOpenSettingsPane(void);
 - (void)renameApp:(id)sender {
 	NSAlert *alert = [NSAlert new];
 	alert.messageText = @"Rename ArcMod";
-	alert.informativeText = @"The menu bar, Dock and Finder show the new name from the next launch. ArcMod's data stays where it is.";
+	alert.informativeText = @"Finder and the menu bar may show the old name until the next launch. ArcMod's data stays where it is.";
 	NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)];
 	field.stringValue = ArcModAppName();
 	field.placeholderString = @"ArcMod";
@@ -1111,19 +1128,50 @@ static NSImage *ArcModSolidIcon(NSImage *image) {
 	}];
 }
 
-// The Dock shows the icon in the app's bundle when ArcMod isn't running, and only looks again when it's told that the app changed. That's said as ArcMod quits: the one launch
-// that said it early came up with windows that were on no desktop.
-static void ArcModShowIconAfterQuit(void) {
-	static dispatch_once_t once;
-	dispatch_once(&once, ^{
-		[NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
-			LSRegisterURL((__bridge CFURLRef)NSBundle.mainBundle.bundleURL, true);
-		}];
-	});
-}
-
 typedef BOOL (*SetIconIMP)(id, SEL, NSImage *, NSString *, NSWorkspaceIconCreationOptions);
 static SetIconIMP gOriginalSetIcon;
+static BOOL gIconRefused; // macOS didn't let ArcMod write its icon
+static dispatch_queue_t ArcModIconQueue(void) {
+	static dispatch_queue_t queue;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ queue = dispatch_queue_create("company.thebrowser.Browser.mod.icon", DISPATCH_QUEUE_SERIAL); });
+	return queue;
+}
+
+// A bundle's own icon is a file in it and a mark on its folder. A copy that lost the mark still has the file, but shows the icon it was built with.
+static BOOL ArcModBundleHasIcon(NSString *bundle) {
+	uint8_t info[32] = {0};
+	return [NSFileManager.defaultManager fileExistsAtPath:[bundle stringByAppendingPathComponent:@"Icon\r"]] &&
+		getxattr(bundle.fileSystemRepresentation, XATTR_FINDERINFO_NAME, info, sizeof info, 0, 0) == sizeof info && info[8] & 0x04;
+}
+// Which icon the bundle should have. The stamp of the one it has is kept in the settings.
+static NSString *ArcModWantedIconStamp(void) {
+	NSString *custom = ArcModCustomIconName();
+	NSString *stored = custom ? [@"custom:" stringByAppendingString:custom] : [NSUserDefaults.standardUserDefaults stringForKey:@"currentAppIconName"] ?: @"default";
+	return [NSString stringWithFormat:@"%@|%d|solid", stored, ArcModIconBadgeShown()];
+}
+static BOOL ArcModBundleIconIsRight(NSString *bundle) {
+	return [[NSUserDefaults.standardUserDefaults stringForKey:ArcModBundleIconStampKey] isEqualToString:ArcModWantedIconStamp()] && ArcModBundleHasIcon(bundle);
+}
+static BOOL ArcModWriteBundleIcon(NSImage *rendered, NSString *bundle, NSWorkspaceIconCreationOptions options) {
+	return gOriginalSetIcon(NSWorkspace.sharedWorkspace, @selector(setIcon:forFile:options:), rendered, bundle, options) && ArcModBundleHasIcon(bundle);
+}
+
+// The Dock shows the icon in the app's bundle when ArcMod isn't running, and only looks again when it's told that the app changed. That's said as ArcMod quits: the one launch
+// that said it early came up with windows that were on no desktop. It's said every time, because an update also changes the app. An icon that was chosen just before is written first.
+static void ArcModKeepIconAfterQuit(void) {
+	[NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
+		NSString *bundle = NSBundle.mainBundle.bundlePath;
+		dispatch_sync(ArcModIconQueue(), ^{}); // one that's being written
+		if (gOriginalSetIcon && !gIconRefused && !ArcModBundleHasIcon(bundle)) [NSUserDefaults.standardUserDefaults removeObjectForKey:ArcModBundleIconStampKey];
+		if (gOriginalSetIcon && !gIconRefused && !ArcModBundleIconIsRight(bundle)) {
+			NSImage *rendered = ArcModRasterizedIcon(ArcModSolidIcon(ArcModDisplayedIcon(ArcModStoredAppIcon())));
+			if (rendered && ArcModWriteBundleIcon(rendered, bundle, 0)) [NSUserDefaults.standardUserDefaults setObject:ArcModWantedIconStamp() forKey:ArcModBundleIconStampKey];
+		}
+		LSRegisterURL((__bridge CFURLRef)NSBundle.mainBundle.bundleURL, true);
+	}];
+}
+
 static BOOL gRefreshingAppIcon;   // ArcMod is setting the icon, not Arc
 // Arc writes the bundle's icon on every launch and whenever an icon is chosen, and NSWorkspace encodes every icon
 // size each time (~200 ms of CPU). Skip the write when the bundle already has this icon, and do it off the main
@@ -1131,9 +1179,6 @@ static BOOL gRefreshingAppIcon;   // ArcMod is setting the icon, not Arc
 // only the latest call counts.
 static BOOL ArcModSetIcon(id self, SEL command, NSImage *image, NSString *path, NSWorkspaceIconCreationOptions options) {
 	if (!ArcModIsMainBundlePath(path)) return gOriginalSetIcon(self, command, image, path, options);
-	static dispatch_queue_t queue;
-	static dispatch_once_t once;
-	dispatch_once(&once, ^{ queue = dispatch_queue_create("company.thebrowser.Browser.mod.icon", DISPATCH_QUEUE_SERIAL); });
 	static NSUInteger latest;
 	NSUInteger request = ++latest;
 	// Arc also sets its icon while launching; after that, it's a choice in Settings → Icon.
@@ -1142,27 +1187,26 @@ static BOOL ArcModSetIcon(id self, SEL command, NSImage *image, NSString *path, 
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
 		if (request != latest) return;
 		NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-		NSString *name = [defaults stringForKey:@"currentAppIconName"];
 		if (chosen) {
 			ArcModChooseCustomIcon(nil); // choosing one of Arc's icons replaces the user's own picture
 			ArcModShowDockIcon(ArcModDisplayedIcon(image ?: ArcModStoredAppIcon()));
 			ArcModRefreshSettingsPane();
 		}
-		NSString *custom = ArcModCustomIconName();
-		NSString *stored = custom ? [@"custom:" stringByAppendingString:custom] : name ?: @"default";
-		NSString *stamp = [NSString stringWithFormat:@"%@|%d|solid", stored, ArcModIconBadgeShown()];
-		if ([[defaults stringForKey:ArcModBundleIconStampKey] isEqualToString:stamp] &&
-			[NSFileManager.defaultManager fileExistsAtPath:[bundle stringByAppendingPathComponent:@"Icon\r"]]) return;
+		if (ArcModBundleIconIsRight(bundle)) return;
+		NSString *stamp = ArcModWantedIconStamp();
 		NSImage *rendered = ArcModRasterizedIcon(ArcModSolidIcon(ArcModDisplayedIcon(image ?: ArcModStoredAppIcon())));
 		if (!rendered) return;
-		ArcModLog(@"app icon: bundle icon %@, badge %@", custom ? @"the user's own" : stored, ArcModIconBadgeShown() ? @"on" : @"off");
+		ArcModLog(@"app icon: bundle icon %@, badge %@", ArcModCustomIconName() ? @"the user's own" : [stamp componentsSeparatedByString:@"|"].firstObject, ArcModIconBadgeShown() ? @"on" : @"off");
 		// No stamp until the write is done, so one that's interrupted is redone.
 		[defaults removeObjectForKey:ArcModBundleIconStampKey];
-		dispatch_async(queue, ^{
-			BOOL written = gOriginalSetIcon(self, command, rendered, bundle, options);
-			if (written) dispatch_async(dispatch_get_main_queue(), ^{ ArcModShowIconAfterQuit(); });
+		dispatch_async(ArcModIconQueue(), ^{
+			BOOL written = ArcModWriteBundleIcon(rendered, bundle, options);
 			dispatch_async(dispatch_get_main_queue(), ^{
 				if (written && request == latest) [defaults setObject:stamp forKey:ArcModBundleIconStampKey];
+				if (!written) ArcModLog(@"app icon: macOS didn't let ArcMod write it into its bundle, so it's only shown while ArcMod is open");
+				BOOL news = gIconRefused == written;
+				gIconRefused = !written;
+				if (news) ArcModRefreshSettingsPane();
 			});
 		});
 	});
@@ -1241,7 +1285,7 @@ static void ArcModRefreshAppIcon(BOOL rewriteBundle) {
 	ArcModShowDockIcon(icon);
 	NSString *bundle = NSBundle.mainBundle.bundlePath;
 	if (rewriteBundle) [NSUserDefaults.standardUserDefaults removeObjectForKey:ArcModBundleIconStampKey];
-	if (rewriteBundle || ![NSFileManager.defaultManager fileExistsAtPath:[bundle stringByAppendingPathComponent:@"Icon\r"]]) {
+	if (rewriteBundle || !ArcModBundleHasIcon(bundle)) {
 		gRefreshingAppIcon = YES;
 		[NSWorkspace.sharedWorkspace setIcon:icon forFile:bundle options:0];
 		gRefreshingAppIcon = NO;
@@ -1504,14 +1548,7 @@ static NSView *ArcModNotesView(NSString *notes) {
 // Upstream's ArcMod alone takes the tweaks out, and they may not work with it before they've been tested with it. Waiting is the default.
 static BOOL ArcModGoAheadWithoutTweaks(ArcModReleaseSource *source) {
 	if (source != ArcModBaseSource() || !ArcModTweaksSource()) return YES;
-	NSAlert *alert = [NSAlert new];
-	alert.alertStyle = NSAlertStyleCritical;
-	alert.messageText = [NSString stringWithFormat:@"Wait for Arc Mod Mod before you get ArcMod %@?", source.available];
-	alert.informativeText = @"Updating ArcMod by itself takes the Arc Mod Mod tweaks out. Until Arc Mod Mod has been tested with this version and has a release for it, some of them could break, even if you put them back.";
-	[alert addButtonWithTitle:@"Wait"];
-	NSButton *anyway = [alert addButtonWithTitle:@"Update Anyway"];
-	anyway.hasDestructiveAction = YES;
-	return [alert runModal] == NSAlertSecondButtonReturn;
+	return ArcModGoesWithoutTweaks(source.available, ^NSModalResponse(NSAlert *alert) { return [alert runModal]; });
 }
 
 // Starts the installer in the app. Returns what went wrong, or nil.
@@ -1572,8 +1609,10 @@ static void ArcModInstallUpdate(ArcModReleaseSource *source) {
 			: @"This copy was built on this Mac, so it isn't updated by itself. The release page has the new version.";
 		news.accessoryView = ArcModNotesView(source.notes);
 		[news addButtonWithTitle:@"OK"];
-		[news addButtonWithTitle:@"Release Notes"];
-		if ([news runModal] == NSAlertSecondButtonReturn) [NSWorkspace.sharedWorkspace openURL:updateURL ?: source.latestPage];
+		// What's new is right here. That page has upstream's app, which would take Arc Mod Mod out, so the warnings come first.
+		BOOL upstreams = source.way == ArcModUpdateWaits;
+		[news addButtonWithTitle:upstreams ? @"Get It Without Arc Mod Mod\u2026" : @"Release Notes"];
+		if ([news runModal] == NSAlertSecondButtonReturn && (!upstreams || ArcModGoAheadWithoutTweaks(source))) [NSWorkspace.sharedWorkspace openURL:updateURL ?: source.latestPage];
 		return;
 	}
 	if (!ArcModGoAheadWithoutTweaks(source)) return;
@@ -1920,6 +1959,30 @@ static NSView *ArcModSettingsRow(NSString *title, NSString *detail, NSView *cont
 	return container;
 }
 
+// Something to know about the rows around it: no control, and a small sign in front.
+static NSView *ArcModSettingsNote(NSString *title, NSString *detail) {
+	NSImageView *sign = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"info.circle" accessibilityDescription:nil]];
+	sign.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightRegular];
+	sign.contentTintColor = NSColor.secondaryLabelColor;
+	NSTextField *name = ArcModSettingsLabel(title, 13, NSFontWeightRegular, NSColor.labelColor), *more = ArcModSettingsLabel(detail, 11, NSFontWeightRegular, NSColor.secondaryLabelColor);
+	NSView *row = [NSView new];
+	for (NSView *view in @[row, sign, name, more]) view.translatesAutoresizingMaskIntoConstraints = NO;
+	for (NSView *view in @[sign, name, more]) [row addSubview:view];
+	[NSLayoutConstraint activateConstraints:@[
+		[sign.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:16],
+		[sign.widthAnchor constraintEqualToConstant:16],
+		[sign.centerYAnchor constraintEqualToAnchor:name.firstBaselineAnchor constant:-4.5],
+		[name.topAnchor constraintEqualToAnchor:row.topAnchor constant:12],
+		[name.leadingAnchor constraintEqualToAnchor:sign.trailingAnchor constant:8],
+		[name.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-16],
+		[more.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:4],
+		[more.leadingAnchor constraintEqualToAnchor:name.leadingAnchor],
+		[more.trailingAnchor constraintEqualToAnchor:name.trailingAnchor],
+		[more.bottomAnchor constraintEqualToAnchor:row.bottomAnchor constant:-12],
+	]];
+	return row;
+}
+
 // Rows in a rounded group with separators, like Arc's grouped settings.
 static NSView *ArcModSettingsGroup(NSArray<NSView *> *rows) {
 	NSStackView *stack = [NSStackView new];
@@ -1961,7 +2024,7 @@ static NSSwitch *ArcModSettingsSwitch(BOOL on, SEL action, BOOL enabled) {
 // Which engine plays DRM video and music. Its own setting, whatever the switch for WebKit says.
 static NSPopUpButton *ArcModProtectedVideoChoice(void) {
 	NSPopUpButton *choice = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-	[choice addItemsWithTitles:@[@"Chromium", @"WebKit"]];
+	[choice addItemsWithTitles:@[@"Try Chromium First", @"Use WebKit"]];
 	[choice selectItemAtIndex:ArcModFairPlayOn() && ArcModFairPlayAvailable() ? 0 : 1];
 	choice.target = gSettingsTarget;
 	choice.action = @selector(setFairPlay:);
@@ -2096,7 +2159,7 @@ static NSView *ArcModSettingsDivider(void) {
 static NSView *ArcModServiceRow(NSString *service) {
 	BOOL listed = [ArcModFairPlayServices() containsObject:service];
 	ArcModServiceState *state = [ArcModLayers() stateOf:service fairPlay:listed safari:ArcModSafariStreamingOn()];
-	NSString *way = state.layer == ArcModLayerFairPlay ? @"in the normal tab, as Safari" : state.layer == ArcModLayerSafari ? @"in WebKit, with its own sign-in" : @"in the normal tab";
+	NSString *way = state.layer == ArcModLayerFairPlay ? @"in Chromium, with FairPlay" : state.layer == ArcModLayerSafari ? @"in WebKit, with its own sign-in" : @"in Chromium";
 	NSPopUpButton *menu = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
 	menu.menu.autoenablesItems = NO;
 	void (^add)(ArcModLayer, BOOL) = ^(ArcModLayer layer, BOOL enabled) {
@@ -2114,18 +2177,78 @@ static NSView *ArcModServiceRow(NSString *service) {
 	menu.action = @selector(pickLayer:);
 	menu.enabled = ArcModSafariStreamingAvailable();
 	menu.accessibilityLabel = ArcModServiceTitle(service);
-	return ArcModSettingsRow(ArcModServiceTitle(service), [NSString stringWithFormat:@"Plays %@.%@", way, state.why == ArcModLayerRefused ? @" It didn't start playing in the normal tab." : @""], menu);
+	return ArcModSettingsRow(ArcModServiceTitle(service), [NSString stringWithFormat:@"Plays %@.%@", way, state.why == ArcModLayerRefused ? @" It didn\u2019t start playing in Chromium." : @""], menu);
 }
 
-// Under the switches for WebKit and DRM: each service, then a way to add others.
+static NSView *ArcModFairPlayNote(void) {
+	return ArcModSettingsNote(@"FairPlay in Chromium is only for Netflix and Spotify", @"It\u2019s built into the engine for those two, and ArcMod can\u2019t add others. The other sites listed below open in WebKit, where your extensions don\u2019t run. To see if one plays in Chromium anyway, open it and choose View → Open This Site in Chromium.");
+}
+
+// In the sheet: each service, then a way to add others.
 static NSArray<NSView *> *ArcModServiceRows(void) {
 	NSMutableArray<NSView *> *rows = [NSMutableArray new];
+	if (ArcModFairPlayAvailable()) [rows addObject:ArcModFairPlayNote()];
 	for (NSString *service in ArcModSafariStreamingAvailable() ? ArcModLayers().services : @[]) [rows addObject:ArcModServiceRow(service)];
 	NSStackView *buttons = [NSStackView stackViewWithViews:@[ArcModSettingsButton(@"Add a Site…", @selector(addStreamingSite:), ArcModSafariStreamingAvailable()),
 		ArcModSettingsButton(@"Reset", @selector(resetStreamingSites:), ArcModSafariStreamingAvailable())]];
 	buttons.spacing = 6;
-	[rows addObject:ArcModSettingsRow(@"Other sites", @"They start in the normal tab. If a video doesn\u2019t start there, ArcMod asks before it uses WebKit. Only some known services move by themselves. Reset removes the choices you made here.", buttons)];
+	[rows addObject:ArcModSettingsRow(@"Other sites", @"They start in Chromium. If a video doesn\u2019t start there, ArcMod asks before it uses WebKit. Only some known services move by themselves. Reset puts every service back on Automatic.", buttons)];
 	return rows;
+}
+
+@interface ArcModStreamingSheet : NSWindow
+@property (nonatomic, strong) NSScrollView *list;
+@end
+static __weak ArcModStreamingSheet *gStreamingSheet;
+@implementation ArcModStreamingSheet
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (void)done:(__unused id)sender { [self.sheetParent endSheet:self]; }
+- (void)cancelOperation:(id)sender { [self done:sender]; }
+// The rows as they are now. They stay where they were scrolled to.
+- (void)fill {
+	NSPoint seen = self.list.contentView.bounds.origin;
+	NSView *group = ArcModSettingsGroup(ArcModServiceRows());
+	group.translatesAutoresizingMaskIntoConstraints = NO;
+	ArcModFlippedView *page = [ArcModFlippedView new];
+	page.translatesAutoresizingMaskIntoConstraints = NO;
+	[page addSubview:group];
+	self.list.documentView = page;
+	[NSLayoutConstraint activateConstraints:@[
+		[page.topAnchor constraintEqualToAnchor:self.list.contentView.topAnchor], [page.leadingAnchor constraintEqualToAnchor:self.list.contentView.leadingAnchor],
+		[page.widthAnchor constraintEqualToAnchor:self.list.contentView.widthAnchor],
+		[group.topAnchor constraintEqualToAnchor:page.topAnchor], [group.bottomAnchor constraintEqualToAnchor:page.bottomAnchor],
+		[group.leadingAnchor constraintEqualToAnchor:page.leadingAnchor], [group.trailingAnchor constraintEqualToAnchor:page.trailingAnchor],
+	]];
+	[self.contentView layoutSubtreeIfNeeded];
+	[self.list.contentView scrollToPoint:[self.list.contentView constrainBoundsRect:(NSRect){seen, self.list.contentView.bounds.size}].origin];
+	[self.list reflectScrolledClipView:self.list.contentView];
+}
+@end
+
+static ArcModStreamingSheet *ArcModMakeStreamingSheet(void) {
+	ArcModStreamingSheet *sheet = [[ArcModStreamingSheet alloc] initWithContentRect:NSMakeRect(0, 0, 580, 540) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES];
+	sheet.releasedWhenClosed = NO;
+	sheet.title = @"Streaming Sites";
+	NSTextField *title = ArcModSettingsLabel(@"Streaming Sites", 15, NSFontWeightSemibold, NSColor.labelColor);
+	NSScrollView *list = sheet.list = [NSScrollView new];
+	list.drawsBackground = NO;
+	list.hasVerticalScroller = YES;
+	list.autohidesScrollers = YES;
+	list.scrollerStyle = NSScrollerStyleOverlay;
+	NSButton *done = [NSButton buttonWithTitle:@"Done" target:sheet action:@selector(done:)];
+	done.keyEquivalent = @"\r";
+	NSView *content = sheet.contentView;
+	for (NSView *view in @[title, list, done]) { view.translatesAutoresizingMaskIntoConstraints = NO; [content addSubview:view]; }
+	[NSLayoutConstraint activateConstraints:@[
+		[title.topAnchor constraintEqualToAnchor:content.topAnchor constant:20], [title.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:20],
+		[list.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:14], [list.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+		[list.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-20], [list.widthAnchor constraintEqualToConstant:540], [list.heightAnchor constraintEqualToConstant:430],
+		[done.topAnchor constraintEqualToAnchor:list.bottomAnchor constant:16], [done.trailingAnchor constraintEqualToAnchor:list.trailingAnchor],
+		[done.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-20], [done.widthAnchor constraintGreaterThanOrEqualToConstant:72],
+	]];
+	[sheet setContentSize:content.fittingSize];
+	[sheet fill];
+	return sheet;
 }
 
 static NSView *ArcModCommandRow(void) {
@@ -2229,15 +2352,16 @@ static NSView *ArcModBuildSettingsPane(void) {
 				ArcModSettingsSwitch(ArcModSidebarMarkerShown(), @selector(setSidebarMarker:), !agent)),
 			ArcModSettingsRow(@"ArcMod menu", @"Show ArcMod in the menu bar. Everything in it is also here or in the View menu.",
 				ArcModSettingsSwitch(ArcModMenuShown(), @selector(setMenuShown:), YES)),
-			ArcModSettingsTallRow(@"App icon", @"Use any picture. Arc\u2019s own icons are in Settings → Icon, and choosing one there replaces yours.",
+			ArcModSettingsTallRow(@"App icon", gIconRefused ? @"macOS didn\u2019t let ArcMod change its own app, so your icon goes away when ArcMod is closed. Allow ArcMod in System Settings → Privacy & Security → App Management, then choose the icon again."
+				: @"Use any picture. Arc\u2019s own icons are in Settings → Icon, and choosing one there replaces yours.",
 				ArcModIconStrip(ArcModStoredAppIcon(), ^{ ArcModRefreshAppIcon(YES); })),
 			ArcModSettingsRow(@"MOD badge on the app icon", @"Marks the icon, so you can tell ArcMod from Arc.",
 				ArcModSettingsSwitch(ArcModIconBadgeShown(), @selector(setIconBadge:), YES)),
-			ArcModSettingsRow(@"App name", @"Applies to Dock, Finder, and menu bar on next launch.", nameControl),
+			ArcModSettingsRow(@"App name", @"Finder and the menu bar may show the old name until the next launch.", nameControl),
 		]),
 		ArcModSettingsDivider(),
 		ArcModSettingsIntro(@"Control how Little Arc windows open and which sites open in Safari's engine, WebKit, instead of Chromium."),
-		ArcModSettingsGroup([@[
+		ArcModSettingsGroup(@[
 			ArcModSettingsRow(@"Low data mode", @"For slow or metered connections. Low leaves out ads, trackers and web fonts, and videos wait for you. Ultra low leaves out pictures, video and sound too. Update checks and 5-Second Previews wait until it\u2019s off. The address bar keeps count of about how much you saved. Click it to load everything on a site.",
 				ArcModLowDataChoice()),
 			ArcModSettingsRow(@"Google accounts", @"Open Gemini, Gmail, Calendar and others with the account you choose, such as gemini.google.com/u/1.",
@@ -2250,12 +2374,16 @@ static NSView *ArcModBuildSettingsPane(void) {
 				? @"Only needed on Arc Engine."
 				: @"Lets sites open in Safari\u2019s engine. To swap any site, choose View → Open This Site in WebKit, or in Chromium. Extensions don\u2019t run in WebKit.",
 				ArcModSettingsSwitch(ArcModSafariStreamingOn(), @selector(setSafariStreaming:), ArcModSafariStreamingAvailable())),
-			ArcModSettingsRow(@"Play DRM video and music in", !ArcModSafariStreamingAvailable()
+			ArcModSettingsRow(@"DRM video and music", !ArcModSafariStreamingAvailable()
 				? @"Only needed on Arc Engine."
 				: !ArcModFairPlayAvailable() ? @"Chromium needs macOS 14 and a newer Arc Engine for this."
-				: @"DRM is the copy protection on streaming sites. Chrome unlocks it with Google\u2019s Widevine, but some sites only trust browsers Google has signed, and ArcMod isn\u2019t one. So Chromium here borrows Apple\u2019s FairPlay: Netflix and Spotify play in a normal tab, with your extensions, and other DRM sites use WebKit. WebKit is Safari\u2019s engine, with FairPlay built in but no extensions. Pick it to play them all there. You may have to sign in again. Takes effect when you reopen ArcMod.",
-				ArcModProtectedVideoChoice())
-		] arrayByAddingObjectsFromArray:ArcModServiceRows()]),
+				: @"DRM is the copy protection on streaming sites. \u201CTry Chromium First\u201D plays Netflix and Spotify in a normal tab, with your extensions, and moves them to WebKit if they don\u2019t play. \u201CUse WebKit\u201D plays them in Safari\u2019s engine from the start, without extensions. You may have to sign in again. Takes effect when you reopen ArcMod.",
+				ArcModProtectedVideoChoice()),
+			ArcModSettingsRow(@"Streaming sites", !ArcModSafariStreamingAvailable()
+				? @"Only needed on Arc Engine."
+				: @"How each site plays. Only Netflix and Spotify have Apple\u2019s FairPlay in Chromium, so Disney+, Hulu and some others open in WebKit.",
+				ArcModSettingsButton(@"Choose\u2026", @selector(chooseStreamingSites:), ArcModSafariStreamingAvailable()))
+		]),
 		ArcModSettingsDivider(),
 		ArcModSettingsIntro(@"Developer integrations, data import, and updates."),
 		ArcModAgentRows(),
@@ -2328,6 +2456,20 @@ static NSString *ArcModCardLabel(void) {
 	return name.length > 16 ? [name componentsSeparatedByString:@" "].firstObject : name;
 }
 
+// The name is on that tab in every open Settings window, whichever tab is in front.
+static void ArcModShowMemberName(void) {
+	if (!ArcModMemberCardAvailable()) return;
+	for (NSWindow *window in NSApp.windows) {
+		NSToolbar *toolbar = window.toolbar;
+		if (![toolbar.delegate isKindOfClass:NSViewController.class] || ((NSViewController *)toolbar.delegate).view.window != window) continue;
+		BOOL ours = NO;
+		for (NSToolbarItem *item in toolbar.items) ours = ours || [item.itemIdentifier isEqualToString:ArcModSettingsItem];
+		if (!ours) continue;
+		for (NSToolbarItem *item in toolbar.items) if ([item.itemIdentifier isEqualToString:@"general"]) item.label = item.paletteLabel = ArcModCardLabel();
+		if ([toolbar.selectedItemIdentifier isEqualToString:@"general"]) window.title = ArcModMemberName();
+	}
+}
+
 static void ArcModExtendGeneralPane(NSWindow *window) {
 	NSToolbar *toolbar = window.toolbar;
 	NSViewController *tabs = [toolbar.delegate isKindOfClass:NSViewController.class] ? (NSViewController *)toolbar.delegate : nil;
@@ -2339,12 +2481,7 @@ static void ArcModExtendGeneralPane(NSWindow *window) {
 		.sources = ArcModUpdateSources(),
 		.checked = [checked isKindOfClass:NSDate.class] ? checked : nil,
 	};
-	__weak NSToolbar *shown = toolbar;
-	void (^renamed)(void) = ^{
-		for (NSToolbarItem *item in shown.items) if ([item.itemIdentifier isEqualToString:@"general"]) item.label = ArcModCardLabel();
-		if ([shown.selectedItemIdentifier isEqualToString:@"general"]) ((NSViewController *)shown.delegate).view.window.title = ArcModMemberName();
-	};
-	if (ArcModOpenMemberPage(tabs.view, ArcModBuildMemberPane(rows, gSettingsTarget, renamed))) renamed();
+	if (ArcModOpenMemberPage(tabs.view, ArcModBuildMemberPane(rows, gSettingsTarget))) ArcModShowMemberName();
 }
 
 static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
@@ -2470,6 +2607,13 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 	ArcModSetAutomaticUpdateChecks(sender.state == NSControlStateValueOn);
 	dispatch_async(dispatch_get_main_queue(), ^{ ArcModRefreshSettingsPane(); }); // installing by itself needs the check
 }
+- (void)chooseStreamingSites:(NSButton *)sender {
+	NSWindow *window = sender.window;
+	if (!window || window.attachedSheet) return;
+	ArcModStreamingSheet *sheet = ArcModMakeStreamingSheet();
+	gStreamingSheet = sheet;
+	[window beginSheet:sheet completionHandler:nil];
+}
 - (void)chooseGoogleAccounts:(NSButton *)sender { ArcModChooseGoogleAccounts(sender.window); }
 - (void)setLowData:(NSPopUpButton *)sender { ArcModSetDataLevel(sender.indexOfSelectedItem); }
 - (void)setInstallsUpdates:(NSSwitch *)sender {
@@ -2484,6 +2628,7 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 
 // After a setting changes elsewhere (the ArcMod menu, an update check), show its new state in the pane.
 static void ArcModRefreshSettingsPane(void) {
+	[gStreamingSheet fill];
 	NSToolbar *toolbar = gSettingsPane.window.toolbar;
 	if (!toolbar) {
 		// An update check changes the member's page too.
@@ -2604,6 +2749,7 @@ static void ArcModInstallSettingsPane(void) {
 	// From the engine, also after Remove. The pane is rebuilt after the click that caused it has ended.
 	[NSNotificationCenter.defaultCenter addObserverForName:@"ArcModAllowedAgentsChanged" object:nil queue:nil usingBlock:^(__unused NSNotification *note) { dispatch_async(dispatch_get_main_queue(), ^{ ArcModRefreshSettingsPane(); }); }];
 	// The answer to a question about a service is one of the pane's choices.
+	[NSNotificationCenter.defaultCenter addObserverForName:ArcModMemberNameChanged object:nil queue:nil usingBlock:^(__unused NSNotification *note) { ArcModShowMemberName(); }];
 	[NSNotificationCenter.defaultCenter addObserverForName:ArcModStreamingAnswerSavedNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) { ArcModRefreshSettingsPane(); }];
 	ArcModLog(@"settings: ArcMod pane installed");
 }
@@ -3010,7 +3156,9 @@ __attribute__((constructor)) static void ArcModInit(void) {
 		ArcModInstallAppleScriptFix();
 		ArcModInstallSheetQuitFix();
 		ArcModRefreshAppIcon(NO);
+		ArcModKeepIconAfterQuit();
 		ArcModApplyAppName();
+		ArcModShowAppName();
 		ArcModUpdateCommand(NO, NO);
 		// At most one release check a day: 15 s after launch, then whenever the hourly timer finds the last one stale.
 		void (^checkIfDue)(void) = ^{

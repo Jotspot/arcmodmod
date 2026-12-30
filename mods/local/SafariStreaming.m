@@ -30,7 +30,8 @@ static NSString *const kDeletingKey = @"ArcModSafariStreamingDeletingProfiles"; 
 static NSString *const kClearingKey = @"ArcModSafariStreamingClearing"; // browsing data to delete, until that's done
 static NSString *const kNoCopyKey = @"ArcModSafariStreamingNoCopyBefore"; // by profile: cookies from before then stay in Chromium
 static NSString *const kChosenSitesKey = @"ArcModWebKitChosenSites"; // Arc Mod Mod up to v1.2.0: swapped to WebKit by hand
-static NSString *const kFirstServicesKey = @"ArcModStreamingServicesBegun"; // the records have had what comes with Arc Mod Mod
+static NSString *const kFirstServicesKey = @"ArcModStreamingServicesBegun"; // those have been carried over
+static NSString *const kFirstPicksKey = @"ArcModStreamingFirstPicksDropped";
 static const void *kOverlayKey = &kOverlayKey;
 static const void *kPendingKey = &kPendingKey;
 static const void *kIncognitoKey = &kIncognitoKey;
@@ -181,15 +182,15 @@ BOOL ArcModFairPlayAvailable(void) {
 
 BOOL ArcModFairPlayOn(void) { return [NSUserDefaults.standardUserDefaults boolForKey:ArcModFairPlayKey]; }
 
-// Services that play in Safari with FairPlay start there, so nobody signs in to one in Chromium only to be moved. Once, and never
-// over a record: those that played in the normal tab, or were put there by hand, stay. Before that, what someone swapped to WebKit
-// in an Arc Mod Mod from before the records.
+// Once each: what someone swapped to WebKit in an Arc Mod Mod from before the records, and the picks that nobody made.
 static void ArcModAddFirstServices(void) {
 	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	if (![defaults boolForKey:kFirstPicksKey]) {
+		[ArcModLayers() dropFirstPicks];
+		[defaults setBool:YES forKey:kFirstPicksKey];
+	}
 	if ([defaults boolForKey:kFirstServicesKey]) return;
 	for (NSString *site in [defaults stringArrayForKey:kChosenSitesKey]) [ArcModLayers() pick:ArcModLayerSafari for:site];
-	for (NSString *service in @[@"disneyplus.com", @"hulu.com", @"peacocktv.com", @"paramountplus.com", @"tv.apple.com", @"music.apple.com"])
-		if (![ArcModLayers() recordFor:service]) [ArcModLayers() pick:ArcModLayerSafari for:service];
 	[defaults removeObjectForKey:kChosenSitesKey];
 	[defaults setBool:YES forKey:kFirstServicesKey];
 }
@@ -1199,11 +1200,12 @@ static NSWindow *ArcModWindowForSheet(id contents) {
 }
 
 NSString *ArcModServiceTitle(NSString *service) {
-	return @{@"netflix.com": @"Netflix", @"spotify.com": @"Spotify"}[service] ?: service;
+	return @{@"netflix.com": @"Netflix", @"spotify.com": @"Spotify", @"disneyplus.com": @"Disney+", @"hulu.com": @"Hulu", @"music.apple.com": @"Apple Music",
+		@"paramountplus.com": @"Paramount+", @"peacocktv.com": @"Peacock", @"tv.apple.com": @"Apple TV"}[service] ?: service;
 }
 
 NSString *ArcModLayerTitle(ArcModLayer layer) {
-	return layer == ArcModLayerTab ? @"Normal Tab" : layer == ArcModLayerFairPlay ? @"Normal Tab, as Safari" : layer == ArcModLayerSafari ? @"Safari's Engine" : @"Automatic";
+	return layer == ArcModLayerTab ? @"Chromium" : layer == ArcModLayerFairPlay ? @"Chromium with FairPlay" : layer == ArcModLayerSafari ? @"WebKit" : @"Automatic";
 }
 
 static NSString *ArcModFailure(id contents, NSURL *url) {

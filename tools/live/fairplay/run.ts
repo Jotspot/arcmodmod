@@ -421,7 +421,7 @@ try {
       const tab = await openTab(`${safari}/music.html?stream&answer=bad${query}${query === "&keyfirst" ? "" : "&lead"}&skip`);
       const asked = await waitFor(question, 75); say("page", await music(tab).catch(() => "gone"));
       if (asked === undefined) { await closeTab(tab.target); return "no question"; }
-      const pressed = await probe({ do: "button", window: "", title: "Use Safari's Engine" }); say("pressed", pressed);
+      const pressed = await probe({ do: "button", window: "", title: "Use WebKit" }); say("pressed", pressed);
       const moved = await waitFor(async () => await views() > 0 ? true : undefined, 10);
       await closeTab(tab.target);
       return moved === true ? undefined : "the Safari view never came";
@@ -649,7 +649,7 @@ try {
       say("page", (await state(tab).catch(() => undefined))?.log ?? "gone");
       if (asked === undefined) { await closeTab(tab.target); return "no question"; }
       if (await views() !== 0) return "it moved without asking";
-      const pressed = await probe({ do: "button", window: "", title: "Use Safari's Engine" }); say("pressed", pressed);
+      const pressed = await probe({ do: "button", window: "", title: "Use WebKit" }); say("pressed", pressed);
       const moved = await covered(); await closeTab(tab.target);
       return moved ? undefined : "the Safari view never came";
     });
@@ -657,7 +657,7 @@ try {
       const tab = await openTab(`${safari}/fair.html?stream&refuse=close`);
       const asked = await waitFor(async () => (await windows()).find((w) => /Alert|Sheet/.test(w.class) && w.title === ""), 14);
       say("page", (await state(tab).catch(() => undefined))?.log ?? "gone");
-      if (asked !== undefined) say("pressed", await probe({ do: "button", window: "", title: "Use Safari's Engine" }));
+      if (asked !== undefined) say("pressed", await probe({ do: "button", window: "", title: "Use WebKit" }));
       const moved = asked !== undefined && await covered(); await closeTab(tab.target);
       return asked === undefined ? "no question" : moved ? undefined : "the Safari view never came";
     });
@@ -667,7 +667,7 @@ try {
       if (await waitFor(question, 14) === undefined) return "no question for the first";
       const second = await openTab(`${safari}/fair.html?stream&refuse=close`); await Bun.sleep(9000);
       say("the second", (await state(second).catch(() => undefined))?.log ?? "gone");
-      say("pressed", await probe({ do: "button", window: "", title: "Use Safari's Engine" }));
+      say("pressed", await probe({ do: "button", window: "", title: "Use WebKit" }));
       // Another tab comes and goes, so the second is shown again.
       const cover = await openTab(`${chrome}/who.html`); await Bun.sleep(1000); await closeTab(cover.target);
       const asked = await waitFor(question, 8);
@@ -686,7 +686,7 @@ try {
       if (await waitFor(async () => (await windows()).find((w) => /Alert|Sheet/.test(w.class) && w.title === ""), 14) === undefined) return "no question";
       const answer = await probe({ do: "pick way", service: "netflix.com", way: 1 });
       if (answer?.picked !== true && answer?.picked !== 1) return "nothing was picked";
-      say("pressed", await probe({ do: "button", window: "", title: "Use Safari's Engine" }));
+      say("pressed", await probe({ do: "button", window: "", title: "Use WebKit" }));
       const moved = await covered(); await closeTab(tab.target);
       return moved ? undefined : "it isn't in Safari's engine";
     });

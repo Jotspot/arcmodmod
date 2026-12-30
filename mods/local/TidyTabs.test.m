@@ -133,12 +133,16 @@ static void CheckQuotes(void) {
 	NSString *page = @"# Lumen\n\nThe **Lumen** light costs \u201c64 euros\u201d and\nlasts [nine hours](https://a.example/b) on low.\n\n- Weighs 90 grams with its strap\n- Ships on Monday\n\n⟦hidden⟧Sold out in every store near you⟦/hidden⟧\n\n| Color | Black and also red |";
 	NSString *(^kept)(NSString *) = ^(NSString *text) { return [NSString stringWithFormat:@"According to the page:\n\n<excerpt>%@</excerpt>\n\nSo, **yes**.", text]; };
 	NSString *(^quote)(NSString *) = ^(NSString *text) { return ArcModCheckedAnswer(kept(text), page); };
-	Check([quote(@"light costs \"64 euros\" and lasts nine hours") isEqual:kept(@"light costs \"64 euros\" and lasts nine hours")], @"a quote on the page stays, whatever its marks, links and lines");
+	Check([quote(@"Light costs \"64 euros\" and lasts nine hours") isEqual:kept(@"light costs \u201c64 euros\u201d and lasts nine hours")], @"a quote on the page stays, in the page's own letters");
 	Check([quote(@"\"The Lumen light **costs**\"") isEqual:kept(@"The Lumen light costs")], @"added bold and quote marks go");
 	Check([quote(@"Weighs 90 grams with its strap Ships on Monday") isEqual:kept(@"Weighs 90 grams with its strap")], @"a quote over two items keeps the longer one");
 	Check([quote(@"It weighs just 90 grams with its strap") isEqual:kept(@"90 grams with its strap")], @"and a changed one keeps what is there");
 	Check([quote(@"Sold out in every store near you") isEqual:@"So, **yes**."] && [quote(@"It is made of titanium") isEqual:@"So, **yes**."], @"hidden and made-up quotes are left out");
-	Check([ArcModCheckedAnswer(@"<excerpt>Made of titanium</excerpt>", page) isEqual:@"Made of titanium"] && [ArcModCheckedAnswer(@"No ⟦hidden⟧idea.\n</invoke>", page) isEqual:@"No idea."], @"an answer is never empty");
+	Check([ArcModCheckedAnswer(@"<excerpt>Made of titanium</excerpt>", page) isEqual:ArcModNotOnPage] && [ArcModCheckedAnswer(@"No ⟦hidden⟧idea.\n</invoke>", page) isEqual:@"No idea."], @"an answer is never empty");
+	NSString *odd = @"Set `max_size` \u2013 not 3 * 4 \u2013 in A&amp;B\u2019s file #7";
+	Check([ArcModCheckedAnswer(@"<excerpt>set max_size - not 3 * 4 - in A&B's file #7</excerpt>", odd) isEqual:@"<excerpt>Set max_size \u2013 not 3 * 4 \u2013 in A&B\u2019s file #7</excerpt>"], @"marks that belong to the text stay in it");
+	Check([ArcModCheckedAnswer(@"Yes.\n<excerpt>A lamp on a red bike</excerpt>", @"Before ![A lamp on a red bike](https://a.example/b.png) after") isEqual:@"Yes."], @"a picture's description isn't quoted");
+	Check(ArcModPageWasRead(page) && !ArcModPageWasRead(@" \n**\n") && !ArcModPageWasRead(@"⟦hidden⟧menu⟦/hidden⟧") && !ArcModPageWasRead(kNothing), @"a page without anything to read is told from one with");
 }
 // Browse for Me: Claude Code's page is shown while it's written, and another agent's when it's done.
 // What Ask on Page's reader puts together from Claude's stream.
@@ -202,7 +206,7 @@ static void CheckBrowseForMe(void) {
 static void CheckStreamedAnswer(ArcURLLoadConfiguration *request) {
 	Tool(@"codex", nil);
 	NSString *answer = @"It costs 64 euros. It is a lamp.\n\nAccording to the page:\n<excerpt>It costs 64 euros.</excerpt>\n\nIt also says:\n<excerpt>It was made by three otters</excerpt>\n\nSo it's **cheap**.";
-	NSString *json = [NSString stringWithFormat:@"{\"answer\": %@}", [[JSONText(@[answer]) substringFromIndex:1] stringByReplacingOccurrencesOfString:@"]$" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, JSONText(@[answer]).length - 1)]];
+	NSString *json = [NSString stringWithFormat:@"{\"onPage\": true, \"answer\": %@}", [[JSONText(@[answer]) substringFromIndex:1] stringByReplacingOccurrencesOfString:@"]$" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, JSONText(@[answer]).length - 1)]];
 	Tool(@"claude", StreamScript(json, @""));
 	Recorder *recorder = LoadRequest(request, 0);
 	Check([Written(recorder) isEqual:@"It costs 64 euros. It is a lamp.\n\nAccording to the page:\n<excerpt>It costs 64 euros.</excerpt>\n\nSo it's **cheap**."] && recorder.events.count > 4 && [recorder.events.lastObject isEqual:@"finish"],
@@ -279,6 +283,9 @@ static void CheckOtherFeatures(ArcBrowserApplication *application) {
 	Check([said isEqual:@"**64 euros**\n\n<excerpt>64</excerpt>"] && [stream hasPrefix:@"event: message_start\n"] && [stream hasSuffix:@"{\"type\":\"message_stop\"}\n\n"], @"a question about a page is answered as Claude's stream");
 	Check([sent containsString:@"Be brief."] && [sent containsString:@"Reader: what is it?\n\nYou: A light.\n\nReader: how much?"] && [sent containsString:@"<url>https://shop.example/lumen</url>"], @"with the rules and what was said before");
 	Check(![sent containsString:@"token=abc"] && ![sent containsString:@"THE END"] && [sent containsString:@"was left out"], @"and long pages are cut");
+	codexSays(@{@"onPage": @NO, @"answer": @"The page doesn't say. It's **Paris**, though.\n\n<excerpt>Paris is the capital</excerpt>"});
+	Check([Written(LoadRequest(Body(@"/api/claude-stream", question(@"A lamp.")), 0)) isEqual:@"The page doesn't say."] && [asked() containsString:kAskReminder], @"what isn't on the page isn't answered from what the agent knows");
+	Check([Written(LoadRequest(Body(@"/api/claude-stream", question(@" \n")), 0)) isEqual:ArcModPageUnread] && !asked(), @"and without the page, no agent is asked");
 
 	Tool(@"codex", nil);
 	Tool(@"agy", [NSString stringWithFormat:@"cat > \"%@/asked\"\necho '{\"event\":\"result\",\"result\":{\"structured_output\":{\"answer\":\"OK\"}}}'\necho '{\"event\":\"result\",\"result\":{\"structured_output\":{\"answer\":\"the last\"}}}'\n", gTools]);
@@ -292,7 +299,7 @@ static void CheckOtherFeatures(ArcBrowserApplication *application) {
 		longest = MAX(longest, [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
 		[joined appendString:[text hasPrefix:@"Part "] ? [text substringFromIndex:NSMaxRange([text rangeOfString:@"\n\n"])] : text];
 	}
-	Check(messages == 4 && longest < 185000 && [joined containsString:@"THE END"] && [joined hasSuffix:@"Reader: how much?"] && ![joined containsString:@"was left out"], @"Antigravity gets a long page in parts, with nothing lost");
+	Check(messages == 4 && longest < 185000 && [joined containsString:@"THE END"] && [joined hasSuffix:[@"Reader: how much?" stringByAppendingString:kAskReminder]] && ![joined containsString:@"was left out"], @"Antigravity gets a long page in parts, with nothing lost");
 	Check([[[NSString alloc] initWithData:answered.all encoding:NSUTF8StringEncoding] containsString:@"the last"], @"and its last answer counts");
 	Tool(@"agy", nil);
 	CheckStreamedAnswer(Body(@"/api/claude-stream", question(@"<p>It costs 64 euros.</p>")));
